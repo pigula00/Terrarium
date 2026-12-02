@@ -62,7 +62,9 @@
   // ---------- kafelki ----------
   const GRAVE = 16, BRIDGE = 17;
   const AIR = 0, DIRT = 1, GRASS = 2, STONE = 3, WATER = 4, SAND = 5, TRUNK = 6, LEAF = 7, PATH = 8, SNOW = 9, ORE = 10, LADDER = 11, BUSH = 12, TORCH = 13, CACTUS = 14, PINE = 15;
-  const SOLID = new Set([DIRT, GRASS, STONE, SAND, PATH, ORE, SNOW, BRIDGE]);
+  const COAL = 18, GOLD = 19, CRYSTAL = 20, RAIL = 21;
+  const SOLID = new Set([DIRT, GRASS, STONE, SAND, PATH, ORE, SNOW, BRIDGE, COAL, GOLD, CRYSTAL]);
+  const YIELD = { [ORE]: 'ore', [COAL]: 'coal', [GOLD]: 'gold', [CRYSTAL]: 'crystal' };   // co górnik wynosi z danego złoża
   const tile = new Uint8Array(TW * TH);
   const wall = new Uint8Array(TW * TH);
   const surf = new Int16Array(TW);
@@ -119,6 +121,9 @@
       if (c > lakeA - 2 && c < lakeB + 2 && y < s + 2 && s >= lakeLevel) v = SAND;
       if (v === STONE && y > s + 9 && y < TH - 3 && vnoise2(c / 8, y / 5) > 0.67) v = AIR;   // jaskinie
       if (v === STONE && hash(c * 3, y * 7) < 0.022) v = ORE;
+      if (v === STONE && y > s + 8 && y < s + 48 && vnoise2(c / 3, y / 1.5 + 50) > 0.8) v = COAL;   // pokłady węgla
+      if (v === STONE && y > 88 && hash(c * 7, y * 3) < 0.012) v = GOLD;                            // głęboko: złoto
+      if (v === STONE && y > 104 && hash(c * 11, y * 5) < 0.014) v = CRYSTAL;                       // najgłębiej: świecące kryształy
       tile[y * TW + c] = v;
     }
     for (let y = SEA; y < s; y++) if (bio === B.MORZE || biomeAt(wrapC(c - 6)) === B.MORZE || biomeAt(wrapC(c + 6)) === B.MORZE) tile[y * TW + c] = WATER;
@@ -162,6 +167,7 @@
     hydro: { s: 3600, cost: { stone: 16, metal: 6 }, w: 4 },
     lamp: { s: 300, cost: { metal: 1 }, w: 0 },
     bridge: { s: 200, cost: {}, w: 0 },            // s: sekundy pracy na jedno przęsło (1 drewno)
+    metro: { s: 60000, cost: { metal: 4, wood: 10 }, w: 1 },
   };
 
   // ---------- rośliny ----------
@@ -223,6 +229,7 @@
     { id: 'bridges', day: 16, min: 20, era: 'budowniczych', at: () => (spans.length ? spans[0].a + 8 : camps[0].col), text: 'Mieszkańcy zaczęli przerzucać mosty nad wodą. Wędrowcy nie muszą już brodzić przez jezioro.' },
     { id: 'storey', day: 19, min: 30, era: 'miasteczek', at: () => camps[0].col + 15, text: 'Domy rosną w górę. Na kamiennych ścianach stawiane są piętra.' },
     { id: 'power', day: 23, min: 40, era: 'elektryczności', at: () => camps[0].col + 20, text: 'Wiatr i spadająca woda dały pierwszy prąd. Nocą w osadach zapalają się latarnie.' },
+    { id: 'metro', day: 27, min: 60, era: 'metra', at: () => camps[0].dig.shaftCol, text: 'Inżynierowie wymyślili kolej podziemną. Górnicy zaczynają drążyć tunel do sąsiedniej osady.' },
   ];
   const eraName = () => { let e = 'ognia'; for (const d of DEVS) if (d.era && dev[d.id]) e = d.era; return 'epoka ' + e; };
   const LAMP_OFFSETS = [11, 19, 27, 34];
@@ -345,7 +352,7 @@
       const cc = wrapC(D.shaftCol + dir * k); if (isWet(cc) || floor - 2 <= surf[cc] + 1) break;
       D.plan.push({ c: cc, r: floor - 1, floor, dir }); D.plan.push({ c: cc, r: floor - 2, floor, dir }); gal.push(cc);
     }
-    for (const cc of gal) for (let r = floor - 3; r >= floor - 7; r--) if (tile[r * TW + cc] === ORE) { for (let rr = floor - 3; rr >= r; rr--) D.plan.push({ c: cc, r: rr, floor, dir, up: true }); break; }
+    for (const cc of gal) for (let r = floor - 3; r >= floor - 7; r--) if (YIELD[tile[r * TW + cc]]) { for (let rr = floor - 3; rr >= r; rr--) D.plan.push({ c: cc, r: rr, floor, dir, up: true }); break; }
     D.levels = (D.levels || 1) + 1; D.bottom = floor;
     return true;
   }
@@ -365,7 +372,7 @@
   function makeCamp(col, settled) {
     const c = {
       id: camps.length ? Math.max(...camps.map((x) => x.id)) + 1 : 0, col, settled, founded: nowS(), name: CAMP_NAMES.filter((n) => !camps.some((k) => k.name === n))[rint(0, 3)] || 'Osada',
-      stock: { wood: 0, food: settled ? 4 : 6, stone: 0, ore: 0, metal: 0 }, snowman: null, metalMade: 0, huts: [], hutSites: HUT_OFFSETS.map((d) => wrapC(col + d)), buildJob: null,
+      stock: { wood: 0, food: settled ? 4 : 6, stone: 0, ore: 0, metal: 0, coal: 0, gold: 0, crystal: 0 }, snowman: null, metalMade: 0, huts: [], hutSites: HUT_OFFSETS.map((d) => wrapC(col + d)), buildJob: null,
       lastBirth: nowS(), fireAcc: 0, fireLit: settled, lastFound: nowS(), dig: makeDig(col), digBusy: null, graves: 0, empty: 0, abandoned: false,
       fields: [], totem: null, shore: findShore(col), boat: null,
     };
@@ -437,6 +444,18 @@
       const wm = builds.find((s) => s.kind === 'watermill' && done(s) && s.owner === c.id);
       if (wm && canPay(c, BUILD.hydro.cost)) { pay(c, BUILD.hydro.cost); wm.kind = 'hydro'; wm.progress = 0; c.buildJob = { struct: wm, col: wm.col }; return; }
     }
+    // metro: tunel od szybu tej osady do szybu najbliższej sąsiedniej
+    if (dev.metro && !builds.some((s) => s.kind === 'metro') && buildsOf(c, 'mine').some(done) && canPay(c, BUILD.metro.cost)) {
+      const o = camps.filter((k) => k !== c && k.settled && !k.abandoned && builds.some((s) => s.kind === 'mine' && s.owner === k.id && done(s))).sort((a, b) => Math.abs(dWrap(c.col * T, a.col * T)) - Math.abs(dWrap(c.col * T, b.col * T)))[0];
+      if (o && Math.abs(dWrap(c.col * T, o.col * T)) < 300 * T) {
+        const a = c.dig.shaftCol, b = o.dig.shaftCol, dir = Math.sign(dWrap(a * T, b * T)) || 1, len = Math.abs(Math.round(dWrap(a * T, b * T) / T));
+        let row = 0; for (let k = 0; k <= len; k++) row = Math.max(row, surf[wrapC(a + dir * k)] + 8);
+        row = Math.min(row, TH - 6);
+        for (const sc of [a, b]) for (let r = surf[sc]; r < row; r++) if (at(sc, r) !== LADDER) { set(sc, r, LADDER); wall[r * TW + sc] = 1; }
+        const s = { kind: 'metro', col: a, a, b, dir, len, row, owner: c.id, other: o.id, progress: 0, cut: 0 };
+        pay(c, BUILD.metro.cost); builds.push(s); c.buildJob = { struct: s, col: a }; return;
+      }
+    }
     const lamps = buildsOf(c, 'lamp').length;
     if (dev.power && powerOn() && lamps < LAMP_OFFSETS.length && canPay(c, BUILD.lamp.cost)) start(mk('lamp', wrapC(c.col + LAMP_OFFSETS[lamps])), BUILD.lamp.cost);
   }
@@ -445,12 +464,18 @@
     const s = bj.struct;
     if (!s) return bj.col * T + (bj.totem ? 2 : 6);
     if (s.kind === 'bridge') return bridgeFront(s) * T + 2;
+    if (s.kind === 'metro') return wrapC(s.a + s.dir * s.cut) * T + 2;
     return (s.col - BUILD[s.kind].w - 1) * T + 2;
   };
   function buildStruct(c, p, bj, k) {
     const s = bj.struct;
     if (s.kind !== 'bridge') {
       s.progress = Math.min(1, s.progress + k / BUILD[s.kind].s);
+      if (s.kind === 'metro') { // drążenie tunelu postępuje razem z pracą
+        const want = Math.floor(s.progress * s.len);
+        while (s.cut < want) { s.cut++; const cc = wrapC(s.a + s.dir * s.cut); for (const r of [s.row - 1, s.row - 2]) { if (at(cc, r) !== LADDER) set(cc, r, AIR); wall[r * TW + cc] = 1; } if (at(cc, s.row) === AIR || at(cc, s.row) === LADDER) { /* jaskinia: tor na moście */ } }
+        if (s.progress >= 1) { moment('Tunel połączył dwie osady. Pod ziemią kursuje kolejka – pierwsze metro tego świata.', s.a + s.dir * Math.round(s.len / 2)); rec('event', { text: 'Otwarto metro.' }); }
+      }
       if (s.progress >= 1) { c.buildJob = null; p.state = 'idle'; bump(p, 'built'); if (s.kind === 'hydro') moment('Na górskim potoku stanęła tama z elektrownią wodną. Spadająca woda daje prąd całej okolicy.', s.col); }
       return;
     }
@@ -586,7 +611,10 @@
     const J = {
       build: (pr) => {
         if (elder || !c.buildJob || c.buildJob.who || (!pr && hasBuilders && rnd() < 0.6)) return false;
-        c.buildJob.who = p; p.state = 'build'; routeTo(p, buildSpot(c.buildJob), 0, false); return true;
+        c.buildJob.who = p; p.state = 'build';
+        const st = c.buildJob.struct;
+        if (st && st.kind === 'metro') routeTo(p, buildSpot(c.buildJob), st.row * T, true); else routeTo(p, buildSpot(c.buildJob), 0, false);
+        return true;
       },
       // pola: zasiać, gdy puste; zebrać, gdy dojrzałe
       farm: (pr) => {
@@ -621,12 +649,12 @@
       // kuźnia: z rudy i drewna powstaje metal
       smelt: (pr, rr) => {
         const forge = buildsOf(c, 'forge').find(done);
-        if (!forge || elder || forge.who || c.stock.ore < 1 || c.stock.wood < 2 || c.stock.metal >= 10 || rr >= 0.8) return false;
-        forge.who = p; p.job = forge; c.stock.ore--; c.stock.wood -= 2; p.state = 'smelt'; routeTo(p, (forge.col - 3) * T + 2, 0, false); return true;
+        if (!forge || elder || forge.who || c.stock.ore < 1 || (c.stock.wood < 2 && !(c.stock.coal >= 1)) || c.stock.metal >= 10 || rr >= 0.8) return false;
+        forge.who = p; p.job = forge; c.stock.ore--; if (c.stock.coal >= 1) c.stock.coal--; else c.stock.wood -= 2; p.state = 'smelt'; routeTo(p, (forge.col - 3) * T + 2, 0, false); return true;
       },
       // kopalnia: kamień na domy, ruda na metal
       dig: (pr, rr) => {
-        const D = c.dig, wantStone = (dev.mining || dev.stone) && c.stock.stone < 16 + (dev.metal ? 12 : 0), wantOre = dev.metal && c.stock.ore < 6;
+        const D = c.dig, wantStone = (dev.mining || dev.stone) && c.stock.stone < 16 + (dev.metal ? 12 : 0), wantOre = (dev.metal && c.stock.ore < 6) || (dev.power && ((c.stock.gold || 0) < 8 || (c.stock.crystal || 0) < 8));
         if (!c.digBusy && D.idx >= D.plan.length && dev.mining && (wantStone || wantOre)) extendDig(c);
         if (c.digBusy || elder || D.idx >= D.plan.length || rr >= (wantStone || wantOre ? 0.75 : 0.4)) return false;
         const d = D.plan[D.idx]; c.digBusy = p; p.job = d; p.state = 'dig';
@@ -640,7 +668,16 @@
     for (const k of ['build', 'farm', 'fish', 'food', 'wood', 'smelt', 'dig']) if (J[k](false, r)) return;
     // odwiedziny w sąsiedniej osadzie
     const others = camps.filter((o) => o !== c && o.settled && !o.abandoned && Math.abs(dWrap(c.col * T, o.col * T)) < 260 * T);
-    if (others.length && r < 0.47 && rnd() < 0.15) { const o = others[rint(0, others.length - 1)]; p.state = 'visit'; p.visit = o.id; routeTo(p, o.col * T + rint(-10, 10), 0, false); p.timer = 600 + rnd() * 1200; return; }
+    if (others.length && r < 0.47 && rnd() < 0.15) {
+      const o = others[rint(0, others.length - 1)]; p.state = 'visit'; p.visit = o.id; p.timer = 600 + rnd() * 1200;
+      const m = builds.find((s) => s.kind === 'metro' && done(s) && ((s.owner === c.id && s.other === o.id) || (s.owner === o.id && s.other === c.id)));
+      if (m && !elder) { // jazda metrem: w dół szybem, kolejką pod ziemią, w górę szybem
+        const fromC = m.owner === c.id ? m.a : m.b, toC = m.owner === c.id ? m.b : m.a, ry = m.row * T;
+        routeTo(p, fromC * T + 2, 0, false);
+        p.route.push({ x: fromC * T + 2, y: ry, mode: 'free' }, { x: toC * T + 2, y: ry, mode: 'free', fast: true }, { x: toC * T + 2, y: surf[toC] * T, mode: 'free' }, { x: wrapX(o.col * T + rint(-10, 10)), mode: 'surf' });
+      } else routeTo(p, o.col * T + rint(-10, 10), 0, false);
+      return;
+    }
     // wolny czas: spacer albo odpoczynek przy obozie
     if (r < 0.7) { p.state = 'wander'; routeTo(p, p.x + rint(-80, 80), 0, false); p.timer = 30 + rnd() * 90; }
     else { p.state = 'wander'; routeTo(p, c.col * T + rint(-20, 20), 0, false); p.timer = 120 + rnd() * 300; }
@@ -690,7 +727,11 @@
       if (!d.ladder && !d.up && d.r === (d.floor || D.floorRow) - 2 && Math.round(dWrap(d.c * T, D.shaftCol * T) / T) % 7 === 3) set(d.c, d.r, TORCH);
       D.idx++; c.digBusy = null; p.job = null; p.state = 'idle';
       // urobek: głębiej częściej trafia się ruda
-      if (was === ORE || (was === STONE && dev.mining && rnd() < clamp(0.03 + (d.r - surf[d.c]) * 0.004, 0, 0.3))) { p.carry = 'ore'; p.state = 'carry'; home(); }
+      if (YIELD[was] && YIELD[was] !== 'ore') {
+        const k = YIELD[was]; p.carry = k; p.state = 'carry'; home();
+        if (!dev[k]) { dev[k] = nowS(); const txt = { coal: 'Górnicy natrafili na czarny, palny kamień. Węgiel grzeje lepiej niż drewno, więc kuźnia pali teraz węglem.', gold: 'Głęboko pod ziemią zabłysło złoto. Górnicy wynoszą je z dumą, choć nikt jeszcze nie wie, do czego posłuży.', crystal: 'Na dnie kopalni znaleziono kryształy, które świecą w ciemności. Mieszkańcy schodzą na dół, żeby je zobaczyć.' }[k]; moment(txt, d.c); rec('event', { text: txt }); }
+      }
+      else if (was === ORE || (was === STONE && dev.mining && rnd() < clamp(0.03 + (d.r - surf[d.c]) * 0.004, 0, 0.3))) { p.carry = 'ore'; p.state = 'carry'; home(); }
       else if (was === STONE) { p.carry = 'stone'; p.state = 'carry'; home(); }
     }
     if (p.state === 'smelting' && p.timer <= 0) { c.stock.metal++; bump(p, 'metal'); c.metalMade = (c.metalMade || 0) + 1; if (p.job) p.job.who = null; p.job = null; p.state = 'idle'; }
@@ -718,6 +759,7 @@
     if (!wp) return false;
     const sp = (p.child ? 0.8 : isElder(p) ? 0.65 : 1) * p.speed * dt;
     if (wp.mode === 'surf') {
+      p.riding = false;
       const dx = dWrap(p.x, wp.x);
       if (Math.abs(dx) <= sp) { p.x = wp.x; p.route.shift(); } else { p.x = wrapX(p.x + Math.sign(dx) * sp); p.face = Math.sign(dx); }
       const col = Math.floor(p.x / T);
@@ -725,7 +767,8 @@
       traffic[col] += dt;
       if (traffic[col] > 400 && at(col, surf[col]) === GRASS) set(col, surf[col], PATH);
     } else {
-      const dx = dWrap(p.x, wp.x), dy = wp.y - p.y, d = Math.hypot(dx, dy), s = Math.abs(dy) > Math.abs(dx) ? sp * 0.6 : sp;
+      const dx = dWrap(p.x, wp.x), dy = wp.y - p.y, d = Math.hypot(dx, dy), s = wp.fast ? sp * 4 : Math.abs(dy) > Math.abs(dx) ? sp * 0.6 : sp;
+      p.riding = !!wp.fast;
       if (d <= s) { p.x = wp.x; p.y = wp.y; p.route.shift(); } else { p.x = wrapX(p.x + dx / d * s); p.y += dy / d * s; if (Math.abs(dx) > 0.1) p.face = Math.sign(dx); }
     }
     p.frame += dt * 6 / TIME_SCALE;
@@ -940,7 +983,7 @@
     builds.length = 0; builds.push(...(d.builds || []));
       for (const q of d.camps) {
         const c = { ...q, lastBirth: q.lastBirth - off, founded: q.founded - off, lastFound: q.lastFound - off, digBusy: null };
-        c.stock = { wood: 0, food: 0, stone: 0, ore: 0, metal: 0, ...q.stock };
+        c.stock = { wood: 0, food: 0, stone: 0, ore: 0, metal: 0, coal: 0, gold: 0, crystal: 0, ...q.stock };
         const qb = q.buildJob;
         c.buildJob = !qb ? null : qb.bi >= 0 && builds[qb.bi] ? { struct: builds[qb.bi], col: qb.col } : { col: qb.col, hut: c.huts.find((u) => u.col === qb.col), rebuild: qb.rebuild, totem: qb.totem, storey: qb.storey };
         c.fields = (q.fields || []).map((fl) => ({ col: fl.col, planted: fl.planted ? fl.planted - off : 0, g: fl.g != null ? fl.g : fl.planted ? clamp((d.savedAt / 1000 - fl.planted) / CROP_GROW_S, 0, 1) : 0, worker: null }));
@@ -975,6 +1018,7 @@
     [PINE]: [[38, 96, 58], [28, 78, 48], [52, 116, 70]], [PATH]: [[156, 118, 76], [140, 104, 66], [170, 132, 88]],
     [SNOW]: [[236, 242, 250], [214, 224, 238], [250, 252, 255]], [ORE]: [[110, 110, 118], [92, 92, 102], [230, 196, 90]],
     [CACTUS]: [[70, 140, 70], [52, 116, 56], [92, 164, 86]], [BRIDGE]: [[150, 104, 60], [128, 88, 50], [168, 120, 72]],
+    [COAL]: [[74, 72, 78], [52, 50, 56], [24, 22, 26]], [GOLD]: [[118, 108, 92], [96, 88, 76], [255, 214, 70]], [CRYSTAL]: [[70, 96, 126], [56, 80, 112], [150, 240, 255]],
   };
   const WALLC = [[52, 36, 26], [44, 30, 22]], WALLS = [[48, 48, 56], [40, 40, 48]];
   function tilePixels(tx, ty, out) { // wypełnia out (T*T*4) pikselami kafelka
@@ -1220,6 +1264,9 @@
     for (let i = 0; i < st; i++) { ctx.fillStyle = i % 2 ? '#8a8a92' : '#9e9ea6'; ctx.fillRect(sx + (i % 2) * 3, sy - 2 - Math.floor(i / 2) * 2, 3, 2); }
     if (c.stock.ore > 0) { ctx.fillStyle = '#d8b850'; ctx.fillRect(sx + 1, sy - 3 - Math.floor(st / 2) * 2, 2, 1); }
     for (let i = 0; i < Math.min(4, c.stock.metal || 0); i++) { ctx.fillStyle = '#c4ccd6'; ctx.fillRect(sx - 4, sy - 1 - i, 3, 1); }
+    for (let i = 0; i < Math.min(5, Math.ceil((c.stock.coal || 0) / 3)); i++) { ctx.fillStyle = i % 2 ? '#2a282c' : '#3a383e'; ctx.fillRect(sx + 7 + (i % 3) * 2, sy - 2 - Math.floor(i / 3) * 2, 2, 2); }
+    if (c.stock.gold > 0) { ctx.fillStyle = '#ffd646'; ctx.fillRect(sx + 7, sy - 5, 2, 1); }
+    if (c.stock.crystal > 0) { ctx.fillStyle = '#96f0ff'; ctx.fillRect(sx + 10, sy - 6, 1, 2); }
   }
   function drawBridge(s, camX, camY) {
     const n = spanLen(s);
@@ -1232,6 +1279,26 @@
     }
   }
   // linie elektryczne od elektrowni do osady
+  // metro: tory w tunelu i kolejka jeżdżąca tam i z powrotem
+  function drawMetro(s, camX, camY, t) {
+    const y = s.row * T - camY - 1, n = s.cut;
+    for (let k = 0; k <= n; k++) {
+      const x = Math.round(sxOf(wrapC(s.a + s.dir * k) * T, camX));
+      if (x < -8 || x > VW + 8) continue;
+      ctx.fillStyle = '#3a2a1e'; ctx.fillRect(x, y, T, 1); ctx.fillStyle = '#8a8a96'; ctx.fillRect(x, y - 1, T, 1);
+      if (k % 8 === 4 && done(s)) { ctx.fillStyle = '#ffe9a0'; ctx.fillRect(x + 1, y - 7, 1, 1); }
+    }
+    if (!done(s)) return;
+    const L = s.len * T, period = L / 9, ph = (t % (2 * period)) / period, pos = ph < 1 ? ph : 2 - ph;   // ok. 9 px/s
+    const hx = sxOf(s.a * T + s.dir * pos * L, camX);
+    for (let k = 0; k < 3; k++) {
+      const x = Math.round(hx - s.dir * k * 8 * (ph < 1 ? 1 : -1) - 3);
+      if (x < -10 || x > VW + 10) continue;
+      ctx.fillStyle = k === 0 ? '#c03a2a' : '#d8d0c0'; ctx.fillRect(x, y - 6, 7, 5);
+      ctx.fillStyle = '#ffe9a0'; ctx.fillRect(x + 1, y - 5, 2, 2); ctx.fillRect(x + 4, y - 5, 2, 2);
+      ctx.fillStyle = '#2a2a2a'; ctx.fillRect(x + 1, y - 1, 1, 1); ctx.fillRect(x + 5, y - 1, 1, 1);
+    }
+  }
   function drawWires(camX, camY) {
     for (const s of builds) {
       if (!done(s) || (s.kind !== 'turbine' && s.kind !== 'hydro')) continue;
@@ -1248,6 +1315,7 @@
   }
   function drawBuild(s, camX, camY, t, night, dt) {
     if (s.kind === 'bridge') { drawBridge(s, camX, camY); return; }
+    if (s.kind === 'metro') { drawMetro(s, camX, camY, t); return; }
     const W = BUILD[s.kind].w, x = Math.round(sxOf(s.col * T + 2, camX)), y = groundY(s.col) - camY;
     if (x < -60 || x > VW + 60) return;
     if (s.progress < 1) { if (s.kind !== 'lamp') scaffold(x - W * T - 2, s.kind === 'hydro' || s.kind === 'watermill' ? groundY(s.col - 2) - camY : y, W * T * 2 + 5, s.progress); return; }
@@ -1389,6 +1457,12 @@
     if (p.hidden) return;
     const x = Math.round(sxOf(p.x, camX)), y = Math.round(p.y - camY);
     if (x < -10 || x > VW + 10) return;
+    if (p.riding && p.route.length) { // wagonik metra z pasażerem
+      ctx.fillStyle = p.skin; ctx.fillRect(x, y - 7, 2, 2); ctx.fillStyle = p.hair; ctx.fillRect(x, y - 7, 2, 1);
+      ctx.fillStyle = '#d8d0c0'; ctx.fillRect(x - 3, y - 5, 8, 4); ctx.fillStyle = '#c03a2a'; ctx.fillRect(x - 3, y - 5, 8, 1);
+      ctx.fillStyle = '#2a2a2a'; ctx.fillRect(x - 2, y - 1, 1, 1); ctx.fillRect(x + 3, y - 1, 1, 1);
+      return;
+    }
     const H = p.child ? 5 : 7, walking = p.route.length > 0, f = Math.floor(p.frame) % 2;
     const sh = solar(H0), sleeping = p.state === 'rest' && (sh >= 22 || sh < 5.5);
     if (sleeping) {
@@ -1429,7 +1503,8 @@
       for (let y = 0; y < TH; y++) { const i = y * TW + c, v = tile[i]; if (!wall[i] || (y < surf[c] && v !== WATER)) { light[i] = sun; q.push(i); } else if (v === WATER) { light[i] = sun * 0.8; q.push(i); } }
     }
     const src = (c, y, l) => { const i = y * TW + wrapC(c); if (y >= 0 && y < TH && l > light[i]) { light[i] = l; q.push(i); } };
-    for (let i = 0; i < tile.length; i++) if (tile[i] === TORCH) src(i % TW, (i / TW) | 0, 1);
+    for (let i = 0; i < tile.length; i++) { if (tile[i] === TORCH) src(i % TW, (i / TW) | 0, 1); else if (tile[i] === CRYSTAL) src(i % TW, (i / TW) | 0, 0.55); }
+    for (const s of builds) if (s.kind === 'metro' && done(s)) for (let k = 4; k < s.len; k += 8) src(s.a + s.dir * k, s.row - 2, 0.75);   // lampy w tunelu
     const pw = powerOn();
     for (const c of camps) { if (c.fireLit) src(c.col, surf[c.col] - 1, 1); for (const u of c.huts) if (u.progress >= 1 && !u.ruin) src(u.col + 1, surf[u.col] - 2, pw ? 0.8 : 0.6); }
     for (const s of builds) {
@@ -1512,15 +1587,22 @@
 
   // ---------- kamera i sterowanie ----------
   let camX = wrapX((Q.has('kamera') ? Number(Q.get('kamera')) : camp.col) * T - VW / 2), camTarget = null, camY = 0;
+  let camYOff = Q.has('kameray') ? Number(Q.get('kameray')) : 0, camYWant = camYOff;   // przesunięcie w pionie: w dół pod ziemię, w górę do nieba
   const keys = new Set();
-  addEventListener('keydown', (e) => { keys.add(e.key); if (e.key === ' ') camTarget = camp.col * T - VW / 2; if (e.key === 'p' || e.key === 'P') { showPlanet = !showPlanet; pcv.style.display = showPlanet ? '' : 'none'; } });
+  addEventListener('keydown', (e) => { keys.add(e.key); if (e.key === ' ') { camTarget = camp.col * T - VW / 2; camYOff = camYWant = 0; } if (e.key === 'p' || e.key === 'P') { showPlanet = !showPlanet; pcv.style.display = showPlanet ? '' : 'none'; } });
   addEventListener('keyup', (e) => keys.delete(e.key));
   let drag = null;
   let downXY = null;
   cv.addEventListener('mousedown', (e) => { drag = e.clientX; downXY = [e.clientX, e.clientY]; });
   cv.addEventListener('click', (e) => { if (downXY && Math.abs(e.clientX - downXY[0]) + Math.abs(e.clientY - downXY[1]) < 6) clickAt(e.clientX, e.clientY); });
   addEventListener('mouseup', () => { drag = null; });
-  addEventListener('mousemove', (e) => { if (drag != null) { camX = wrapX(camX - (e.clientX - drag) / SCALE); drag = e.clientX; camTarget = null; } });
+  let dragY = null;
+  addEventListener('mousemove', (e) => {
+    if (drag != null) { camX = wrapX(camX - (e.clientX - drag) / SCALE); drag = e.clientX; camTarget = null; }
+    if (drag != null && downXY) { if (dragY == null) dragY = e.clientY; camYOff -= (e.clientY - dragY) / SCALE; camYWant = camYOff; dragY = e.clientY; }
+  });
+  addEventListener('mouseup', () => { dragY = null; });
+  addEventListener('wheel', (e) => { if (MODE !== 'okno') return; camYOff += e.deltaY / SCALE * 0.6; camYWant = camYOff; }, { passive: true });
   if (!showPlanet && !IS_WIDGET) pcv.style.display = 'none';
 
   // ---------- pętla ----------
@@ -1702,18 +1784,25 @@
   }
   setInterval(() => { if (renderPaused || performance.now() - lastDraw > 800) step(performance.now()); }, 250);
   // kamera tapety: zwykle nad obozem, czasem powoli płynie do kogoś, kto pracuje dalej
-  let autoTarget = null, autoCamp = null, autoUntil = 0;
+  let autoTarget = null, autoCamp = null, autoUntil = 0, skyLook = false;
+  const skyThings = () => false;   // uzupełniane w etapie nieba
   function autoCamera(dt) {
     const now = performance.now() / 1000;
     if (now > autoUntil) {
       const busy = people.filter((p) => ['chopping', 'picking', 'digging', 'building', 'migrate', 'smelting'].includes(p.state));
       const live = camps.filter((c) => c.settled && !c.abandoned);
       const r = Math.random();
-      autoTarget = busy.length && r < 0.4 ? busy[Math.floor(Math.random() * busy.length)] : null;
+      const below = people.filter((p) => p.riding || ((p.state === 'digging' || p.state === 'building') && p.y > surf[Math.floor(p.x / T)] * T + 10));
+      autoTarget = below.length && r < 0.15 ? below[Math.floor(Math.random() * below.length)] : busy.length && r < 0.4 ? busy[Math.floor(Math.random() * busy.length)] : null;
+      skyLook = !autoTarget && skyThings() && Math.random() < 0.3;
       const sights = builds.filter((s) => done(s) && s.kind !== 'lamp');
       autoCamp = !autoTarget && live.length > 1 && r < 0.65 ? live[Math.floor(Math.random() * live.length)] : !autoTarget && sights.length && r < 0.8 ? { col: sights[Math.floor(Math.random() * sights.length)].col } : camps[0];
       autoUntil = now + (autoTarget ? 90 : 180);
     }
+    // pion: za kimś pod ziemią kamera zjeżdża w dół, czasem unosi się ku niebu
+    const under = autoTarget && people.includes(autoTarget) && autoTarget.y > surf[Math.floor(autoTarget.x / T)] * T + 10;
+    const baseY = Math.min(surf[wrapC(Math.floor((camX + VW / 2) / T))], surf[camp.col]) * T - VH * 0.56;
+    camYWant = under ? autoTarget.y - VH * 0.5 - baseY : skyLook ? -VH * 0.4 : 0;
     const want = (autoTarget ? autoTarget.x : (autoCamp || camps[0]).col * T) - VW * (autoTarget ? 0.5 : 0.55);
     const d = dWrap(camX, wrapX(want));
     camX = wrapX(camX + d * Math.min(1, dt * 0.15));
@@ -1750,9 +1839,14 @@
     if (IS_WALL) autoCamera(dt);
     if (keys.has('ArrowLeft')) { camX = wrapX(camX - 120 * Math.min(0.1, dt)); camTarget = null; }
     if (keys.has('ArrowRight')) { camX = wrapX(camX + 120 * Math.min(0.1, dt)); camTarget = null; }
+    if (keys.has('ArrowUp')) { camYOff -= 90 * Math.min(0.1, dt); camYWant = camYOff; }
+    if (keys.has('ArrowDown')) { camYOff += 90 * Math.min(0.1, dt); camYWant = camYOff; }
+    camYOff += (camYWant - camYOff) * Math.min(1, dt * 0.4);
     if (camTarget != null) { const d = dWrap(camX, camTarget); camX = wrapX(camX + d * Math.min(1, dt * 3)); if (Math.abs(d) < 1) camTarget = null; }
     const centerCol = wrapC(Math.floor((camX + VW / 2) / T));
-    camY = clamp(Math.min(surf[centerCol], surf[camp.col]) * T - VH * 0.56, -VH * 0.4, HPX - VH);
+    const baseY = Math.min(surf[centerCol], surf[camp.col]) * T - VH * 0.56;
+    camYOff = clamp(camYOff, -VH * 0.9 - baseY, HPX - VH - baseY); camYWant = clamp(camYWant, -VH * 0.9 - baseY, HPX - VH - baseY);
+    camY = Math.round(clamp(baseY + camYOff, -VH * 0.9, HPX - VH));
 
     drawSky(camX, camY, t);
     blitWrapped(tileCv, WPX, 1, camX, camY);
@@ -1805,7 +1899,7 @@
     const hh = Math.floor(H0), mm = Math.floor((H0 - hh) * 60);
     if (IS_WALL) return;   // tapeta bez napisów
     const sum = (k) => camps.reduce((n, c) => n + (c.stock[k] || 0), 0), wd = (nowS() - (worldBorn || nowS())) / 86400;
-    document.getElementById('hud').innerHTML = `Terrarium · <span>${SEASONS[season]}</span>, rok ${Math.floor(wd / YEAR_DAYS) + 1} · <span>${eraName()}</span> · wiatr ${Math.round(weather.wind * 100)}%${precipAt(camX + VW / 2) > 0.1 ? (snowsAt(camX + VW / 2) ? ' · śnieg' : ' · deszcz') : ''} · zapasy: drewno ${sum('wood')}, jedzenie ${sum('food')}, kamień ${sum('stone')}, ruda ${sum('ore')}, metal ${sum('metal')}${powerOn() ? ' · <span>prąd</span>' : ''}<br>w obozie ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} · mieszkańców: <span>${people.length}</span> (starszych: ${people.filter(isElder).length}, dzieci: ${people.filter((p) => p.child).length}) · osad: <span>${camps.filter((c) => c.settled && !c.abandoned).length}</span> · chat: <span>${camps.reduce((n, c) => n + c.huts.filter((u) => u.progress >= 1 && !u.ruin).length, 0)}</span> · grobów: <span>${camps.reduce((n, c) => n + c.graves, 0)}</span> · dzień <span>${Math.floor((nowS() - (worldBorn || nowS())) / 86400) + 1}</span><br><small>← → lub przeciąganie: przesuwanie · Spacja: obóz · P: planetka</small>`;
+    document.getElementById('hud').innerHTML = `Terrarium · <span>${SEASONS[season]}</span>, rok ${Math.floor(wd / YEAR_DAYS) + 1} · <span>${eraName()}</span> · wiatr ${Math.round(weather.wind * 100)}%${precipAt(camX + VW / 2) > 0.1 ? (snowsAt(camX + VW / 2) ? ' · śnieg' : ' · deszcz') : ''} · zapasy: drewno ${sum('wood')}, jedzenie ${sum('food')}, kamień ${sum('stone')}, ruda ${sum('ore')}, metal ${sum('metal')}${sum('coal') ? ', węgiel ' + sum('coal') : ''}${sum('gold') ? ', złoto ' + sum('gold') : ''}${sum('crystal') ? ', kryształy ' + sum('crystal') : ''}${powerOn() ? ' · <span>prąd</span>' : ''}<br>w obozie ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} · mieszkańców: <span>${people.length}</span> (starszych: ${people.filter(isElder).length}, dzieci: ${people.filter((p) => p.child).length}) · osad: <span>${camps.filter((c) => c.settled && !c.abandoned).length}</span> · chat: <span>${camps.reduce((n, c) => n + c.huts.filter((u) => u.progress >= 1 && !u.ruin).length, 0)}</span> · grobów: <span>${camps.reduce((n, c) => n + c.graves, 0)}</span> · dzień <span>${Math.floor((nowS() - (worldBorn || nowS())) / 86400) + 1}</span><br><small>strzałki, kółko lub przeciąganie: kamera · kliknij mieszkańca: karta · Spacja: obóz · P: planetka</small>`;
   }
   document.querySelectorAll('#wbtn button').forEach((b) => b.addEventListener('click', () => window.terra && window.terra.widgetAction(b.dataset.a)));
   requestAnimationFrame(frame);
