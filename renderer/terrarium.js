@@ -218,22 +218,19 @@
   const GRAVE_OFFSETS = [-10, -11, -12, -13, -19, -20, -21, -22, -23, -24, -25, -26];
 
   // ---------- pora dnia (zależna od miejsca na pierścieniu) ----------
-  // simNow: czas świata w ms (zwykle równy zegarowi komputera; w trybie testowym może biec szybciej)
-  const start = Date.now();
-  let simNow = Date.now();
+  // simNow: czas świata w ms od jego początku; świat biegnie TIME_SCALE razy szybciej niż zegar (doba = 4 godziny)
+  const TIME_SCALE = Number(Q.get('tempo') || 6);
+  let simNow = (FORCE_HOUR != null ? FORCE_HOUR : 6) * 3600000;   // świat zaczyna się o świcie
   const TEST = FORCE_HOUR != null || SPEED !== 1 || Q.get('zapis') === '0' || Q.has('demo');
-  const campHour = () => {
-    if (FORCE_HOUR != null) return (FORCE_HOUR + (simNow - start) / 3600000) % 24;
-    const d = new Date(simNow); return d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600;
-  };
+  const campHour = () => ((simNow / 3600000) % 24 + 24) % 24;
   const nowS = () => simNow / 1000;
   let H0 = campHour();
-  // godzina w pierwszym obozie = godzina na twoim zegarze; dalej na wschód/zachód przesunięta
+  // godzina w pierwszym obozie = zegar świata; dalej na wschód/zachód przesunięta
   const hourAtX = (x) => ((H0 + dWrap(camp.col * T, x) / WPX * 24) % 24 + 24) % 24;
   const sunCurve = (h) => sm(5.2, 7.2, h) * (1 - sm(18.3, 20.3, h));
 
   // ---------- pory roku: rok świata trwa 28 dni (po 7 dni na porę) ----------
-  const YEAR_DAYS = 28;
+  const YEAR_DAYS = 16;            // rok świata: 16 dni (ok. 2,7 dnia naprawdę)
   const SEASONS = ['wiosna', 'lato', 'jesień', 'zima'];
   const FORCE_YEAR = Q.has('rok') ? Number(Q.get('rok')) : null;   // test: stała chwila roku (0–1)
   const mix3 = (a, b, t) => [Math.round(lerp(a[0], b[0], t)), Math.round(lerp(a[1], b[1], t)), Math.round(lerp(a[2], b[2], t))];
@@ -243,7 +240,7 @@
   const FLOWERS = [[232, 84, 96], [240, 220, 92], [196, 140, 232], [250, 250, 250]];
   // wygląd świata w danej chwili roku: kolor trawy i liści, kwiaty, śnieg, lód
   function seasonLook(y) {
-    const d = (y % 1) * YEAR_DAYS;
+    const d = (y % 1) * 28;   // klatki kluczowe opisane w skali 28
     return {
       grass: kf(GRASS_K, d), leaf: kf(LEAF_K, d),
       leafKeep: d < 3 ? lerp(0.08, 1, d / 3) : d < 18.5 ? 1 : d < 21 ? lerp(1, 0.08, (d - 18.5) / 2.5) : 0.08,
@@ -286,7 +283,7 @@
   }
   const colAtX = (x) => wrapC(Math.floor(wrapX(x) / T));
   const precipAt = (x) => { const v = cellAt(x)[0]; return biomeOf[colAtX(x)] === B.PUSTYNIA ? v * 0.15 : v; };
-  const snowsAt = (x) => season === 3 || (season === 0 && yearPos * YEAR_DAYS < 1.5) || surf[colAtX(x)] < 32;
+  const snowsAt = (x) => season === 3 || (season === 0 && yearPos * 28 < 1.5) || surf[colAtX(x)] < 32;
   function weatherTick(dt, now) {
     const W = weather;
     if (now > W.nextWind) { W.windT = clamp(Math.pow(rnd(), 1.4) * (season >= 2 ? 1.1 : 0.85), 0.03, 1); if (rnd() < 0.25) W.dir = -W.dir; W.nextWind = now + 3600 * (2 + rnd() * 6); }
@@ -456,7 +453,7 @@
     const p = {
       x: wrapX(x), y: groundY(Math.floor(wrapX(x) / T)), route: [], state: 'idle', timer: 0, carry: null, face: 1, frame: 0,
       skin: SKIN[rint(0, SKIN.length - 1)], cloth: CLOTH[rint(0, CLOTH.length - 1)], hair: rnd() < 0.5 ? '#2a1a12' : '#5a3a22',
-      child: !!child, ate: 0, job: null, sitAng: rnd() * 6.28, speed: 9 + rnd() * 4,
+      child: !!child, ate: 0, job: null, sitAng: rnd() * 6.28, speed: 4 + rnd() * 2,
       home, born: nowS() - ageS, life: LIFE_S[0] + rnd() * (LIFE_S[1] - LIFE_S[0]),
     };
     people.push(p);
@@ -619,7 +616,7 @@
       const dx = dWrap(p.x, wp.x), dy = wp.y - p.y, d = Math.hypot(dx, dy), s = Math.abs(dy) > Math.abs(dx) ? sp * 0.6 : sp;
       if (d <= s) { p.x = wp.x; p.y = wp.y; p.route.shift(); } else { p.x = wrapX(p.x + dx / d * s); p.y += dy / d * s; if (Math.abs(dx) > 0.1) p.face = Math.sign(dx); }
     }
-    p.frame += dt * 6;
+    p.frame += dt * 6 / TIME_SCALE;
     return true;
   }
 
@@ -752,12 +749,12 @@
   }
 
   // ---------- zapis świata ----------
-  const SAVE_KEY = 'terrarium-swiat-v1';
+  const SAVE_KEY = 'terrarium-swiat-v3';
   const b64 = { enc: (u8) => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); }, dec: (str) => Uint8Array.from(atob(str), (c) => c.charCodeAt(0)) };
   function saveWorld() {
     if (TEST) return;
     const data = {
-      v: 2, seed: SEED, savedAt: simNow,
+      v: 3, seed: SEED, savedAt: simNow, real: Date.now(),
       tile: b64.enc(tile), wall: b64.enc(wall), traffic: Array.from(traffic, (v) => Math.round(v)),
       trees: trees.map((t) => ({ col: t.col, base: t.base, h: t.h, r: t.r, hp: t.hp, top: t.top, pine: t.pine, felled: !!t.felled, regrowAt: t.regrowAt || 0 })),
       bushes, dev, worldBorn, moments, firstDeath, weather, builds: builds.map(({ who, ...s }) => s),
@@ -769,19 +766,14 @@
   function loadWorld() {
     if (TEST) return null;
     let d; try { d = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null'); } catch { d = null; }
-    if (!d || (d.v !== 1 && d.v !== 2) || d.seed !== SEED) return null;
-    const off = Q.has('nieobecnosc') ? Number(Q.get('nieobecnosc')) * 3600 : 0; // test: udawana nieobecność (godziny)
+    if (!d || d.v !== 3 || d.seed !== SEED) return null;
+    const off = 0;
     tile.set(b64.dec(d.tile)); wall.set(b64.dec(d.wall)); d.traffic.forEach((v, i) => { traffic[i] = v; });
-    trees.length = 0; trees.push(...d.trees.map((t) => ({ ...t, regrowAt: t.regrowAt ? t.regrowAt - off : 0 })));
-    bushes.length = 0; bushes.push(...d.bushes.map((b) => ({ ...b, empty: b.empty ? b.empty - off : b.empty })));
+    trees.length = 0; trees.push(...d.trees);
+    bushes.length = 0; bushes.push(...d.bushes);
     camps.length = 0; people.length = 0;
-    if (d.v === 1) { // zapis z etapu 2: jedna osada, wiek mieszkańców losowany
-      const c = makeCamp(camp.col, true);
-      c.stock = d.stock; c.huts = d.huts; c.dig.idx = d.digIdx; c.lastBirth = d.lastBirth - off; c.fireAcc = d.fireAcc || 0; c.lastFound = d.savedAt / 1000 - off;
-      c.buildJob = d.buildJob ? { col: d.buildJob.col, hut: c.huts.find((u) => u.col === d.buildJob.col) } : null;
-      for (const q of d.people) { const p = newPerson(q.x, q.child, 0, q.child ? rnd() * CHILD_GROW_S : CHILD_GROW_S + rnd() * 12 * 86400); Object.assign(p, { skin: q.skin, cloth: q.cloth, hair: q.hair, sitAng: q.sitAng, speed: q.speed, ate: q.ate || 0 }); }
-    } else {
-      builds.length = 0; builds.push(...(d.builds || []));
+    {
+    builds.length = 0; builds.push(...(d.builds || []));
       for (const q of d.camps) {
         const c = { ...q, lastBirth: q.lastBirth - off, founded: q.founded - off, lastFound: q.lastFound - off, digBusy: null };
         c.stock = { wood: 0, food: 0, stone: 0, ore: 0, metal: 0, ...q.stock };
@@ -803,7 +795,8 @@
     worldBorn = d.worldBorn != null ? d.worldBorn - off : (camps[0] ? camps[0].founded : null);
     moments.push(...(d.moments || [])); firstDeath = !!d.firstDeath;
     if (d.weather) { Object.assign(weather, d.weather); weather.nextWind -= off; weather.nextCell -= off; }
-    return d.savedAt - off * 1000;
+    simNow = d.savedAt;
+    return d;
   }
 
   // ---------- grafika kafelków (cały świat w jednym buforze) ----------
@@ -1356,7 +1349,7 @@
   if (!showPlanet && !IS_WIDGET) pcv.style.display = 'none';
 
   // ---------- pętla ----------
-  const savedAt = loadWorld();
+  const saved = loadWorld();
   if (Q.has('demo')) { // test: od razu wszystkie odkrycia i budowle w pierwszej osadzie (bez zapisu)
     const c = camps[0], t0 = nowS() - 30 * 86400; worldBorn = t0;
     for (const d of DEVS) dev[d.id] = t0;
@@ -1376,20 +1369,22 @@
     for (let i = 0; i < 5; i++) c.fields.push({ col: wrapC(c.col + FIELD_OFFSETS[i]), planted: nowS(), g: 0.3 + i * 0.15, worker: null });
     c.totem = { col: wrapC(c.col + TOTEM_OFFSET), progress: 1 };
   }
-  if (savedAt) {
-    // nadrabianie czasu, gdy aplikacja była zamknięta (maks. 3 doby, krok 2 s)
-    const maxAway = Q.has('nieobecnosc') ? Math.max(3, Number(Q.get('nieobecnosc')) / 24) * 86400 : 3 * 86400;   // test: dłuższe nadrabianie
-    const away = Math.min(maxAway, Math.max(0, (Date.now() - savedAt) / 1000));
-    simNow = Date.now() - away * 1000;
-    const t0 = performance.now();
+  // nadrabianie czasu świata (po zamknięciu aplikacji albo uśpieniu komputera), krok 2 s
+  const MAX_CATCH_S = 12 * 86400;
+  function catchUp(awayS) {
+    const from = simNow, t0 = performance.now();
     catchingUp = true;
-    for (let k = 0; k < away; k += 2) { simNow += 2000; H0 = campHour(); simulate(2); }
+    for (let k = 0; k < awayS; k += 2) { simNow += 2000; H0 = campHour(); simulate(2); }
     catchingUp = false;
-    const missed = moments.filter((m) => m.t > savedAt);
+    const missed = moments.filter((m) => m.t > from);
     if (missed.length) momentQueue.push({ ...missed[missed.length - 1], recap: missed.length });
-    simNow = Date.now();
-    console.log('nadrobiono', Math.round(away / 60), 'min w', Math.round(performance.now() - t0), 'ms');
-    if (Q.has('nieobecnosc')) console.log('STAN', JSON.stringify({ dzien: Math.floor((nowS() - worldBorn) / 86400) + 1, pora: SEASONS[season], epoka: eraName(), ludzi: people.length, osady: camps.map((c) => ({ id: c.id, n: residents(c).length, chaty: c.huts.map((u) => (u.big ? 'P' : u.stone ? 'K' : u.ruin ? 'R' : 'D') + (u.progress < 1 ? '?' : '')).join(''), zapasy: c.stock, poziomy: c.dig.levels, kopane: c.dig.idx + '/' + c.dig.plan.length, metalu: c.metalMade, praca: c.buildJob ? (c.buildJob.struct ? c.buildJob.struct.kind : c.buildJob.storey ? 'pietro' : c.buildJob.rebuild ? 'kamien' : 'chata') : '-' })), budowle: builds.map((b) => b.kind + '@' + b.col + (b.progress < 1 ? ':' + b.progress.toFixed(2) : '')), drzew: trees.filter((t) => !t.felled).length + '/' + TREES0, odkrycia: Object.keys(dev) }));
+    console.log('nadrobiono', Math.round(awayS / 60), 'min świata w', Math.round(performance.now() - t0), 'ms');
+  }
+  const stan = () => JSON.stringify({ dzien: Math.floor((nowS() - worldBorn) / 86400) + 1, pora: SEASONS[season], epoka: eraName(), ludzi: people.length, osady: camps.map((c) => ({ id: c.id, n: residents(c).length, chaty: c.huts.map((u) => (u.big ? 'P' : u.stone ? 'K' : u.ruin ? 'R' : 'D') + (u.progress < 1 ? '?' : '')).join(''), zapasy: c.stock, poziomy: c.dig.levels, kopane: c.dig.idx + '/' + c.dig.plan.length, metalu: c.metalMade, praca: c.buildJob ? (c.buildJob.struct ? c.buildJob.struct.kind : c.buildJob.storey ? 'pietro' : c.buildJob.rebuild ? 'kamien' : 'chata') : '-' })), budowle: builds.map((b) => b.kind + '@' + b.col + (b.progress < 1 ? ':' + b.progress.toFixed(2) : '')), drzew: trees.filter((t) => !t.felled).length + '/' + TREES0, odkrycia: Object.keys(dev) });
+  if (saved) {
+    const away = Q.has('nieobecnosc') ? Number(Q.get('nieobecnosc')) * 3600 : Math.min(MAX_CATCH_S, Math.max(0, (Date.now() - (saved.real || Date.now())) / 1000 * TIME_SCALE));   // test: godziny świata
+    catchUp(away);
+    if (Q.has('nieobecnosc')) console.log('STAN', stan());
   }
   updateSeason(nowS());
   if (Q.has('pogoda')) { // test: chmura nad kamerą (burza | deszcz)
@@ -1405,12 +1400,13 @@
   if (window.terra) window.terra.onRender((m) => { renderPaused = m.paused; });
   // liczenie świata (także gdy nic nie jest rysowane)
   function step(now) {
-    const dt = Math.min(IS_WALL || IS_WIDGET ? 1 : 0.1, (now - last) / 1000) * SPEED; last = now;
+    const gap = (now - last) / 1000; last = now;
+    if (!TEST && gap > 5) { catchUp(Math.min(MAX_CATCH_S, gap * TIME_SCALE)); return 0; }   // np. po uśpieniu komputera
+    const rdt = Math.min(IS_WALL || IS_WIDGET ? 1 : 0.1, gap), dt = rdt * SPEED * TIME_SCALE;
     simNow += dt * 1000;
-    if (!TEST && Math.abs(simNow - Date.now()) > 5000) simNow = Date.now(); // np. po uśpieniu komputera
     H0 = campHour();
     simulate(dt);
-    return dt;
+    return rdt;
   }
   setInterval(() => { if (renderPaused || performance.now() - lastDraw > 800) step(performance.now()); }, 250);
   // kamera tapety: zwykle nad obozem, czasem powoli płynie do kogoś, kto pracuje dalej
@@ -1437,7 +1433,7 @@
     if (shown && nowMs > shownUntil) { momEl.classList.remove('on'); shown = null; }
     if (!shown && momentQueue.length && nowMs > shownUntil + 4000) {
       shown = momentQueue.shift(); shownUntil = nowMs + 25000;
-      const d = new Date(shown.t);
+      const wh = (shown.t / 3600000) % 24, d = { getHours: () => Math.floor(wh), getMinutes: () => Math.floor((wh % 1) * 60) };
       momEl.querySelector('.when').textContent = (shown.recap > 1 ? `Gdy cię nie było (${shown.recap} wydarzeń) · ` : '') + `Dzień ${Math.max(1, Math.floor((shown.t / 1000 - (worldBorn || shown.t / 1000)) / 86400) + 1)} · ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
       momEl.querySelector('.text').textContent = shown.text;
       momEl.classList.add('on');
@@ -1449,7 +1445,7 @@
     if (renderPaused) { return; }
     if (now - lastDraw < 1000 / FPS - 2) return;
     lastDraw = now;
-    const dt = step(now) / SPEED;
+    const dt = step(now);
     const t = now / 1000;
     if (needRepaint) { needRepaint = false; paintAll(); }
     paintDirty();
