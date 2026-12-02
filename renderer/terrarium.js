@@ -168,6 +168,7 @@
     lamp: { s: 300, cost: { metal: 1 }, w: 0 },
     bridge: { s: 200, cost: {}, w: 0 },            // s: sekundy pracy na jedno przęsło (1 drewno)
     metro: { s: 60000, cost: { metal: 4, wood: 10 }, w: 1 },
+    rocket: { s: 40000, cost: { metal: 10, gold: 4, crystal: 4 }, w: 3 },
   };
 
   // ---------- rośliny ----------
@@ -231,7 +232,16 @@
     { id: 'power', day: 23, min: 40, era: 'elektryczności', at: () => camps[0].col + 20, text: 'Wiatr i spadająca woda dały pierwszy prąd. Nocą w osadach zapalają się latarnie.' },
     { id: 'metro', day: 27, min: 60, era: 'metra', at: () => camps[0].dig.shaftCol, text: 'Inżynierowie wymyślili kolej podziemną. Górnicy zaczynają drążyć tunel do sąsiedniej osady.' },
   ];
+  DEVS.push(
+    { id: 'flight', day: 30, min: 70, era: 'lotników', at: () => camps[0].col + 10, text: 'Nad osadą uniósł się pierwszy balon. Mieszkańcy oglądają swój świat z góry, a niedługo po niebie przeleci samolot.' },
+    { id: 'rocket', day: 33, min: 60, only: 'odlot', era: 'gwiazd', at: () => camps[0].col + 30, text: 'Mieszkańcy coraz częściej patrzą w gwiazdy. Zaczynają budować rakietę, potrzebują metalu, złota i kryształów.' },
+  );
   const eraName = () => { let e = 'ognia'; for (const d of DEVS) if (d.era && dev[d.id]) e = d.era; return 'epoka ' + e; };
+  // ---------- koniec cyklu: każdy świat kończy się inaczej (losowane z ziarna) ----------
+  const ENDING = Q.get('koniec') || ['odlot', 'katastrofa', 'wygasniecie'][Math.floor(hash(777, 13) * 3)];
+  const CATA = Q.get('katastrofa') || (hash(91, 7) < 0.5 ? 'powodz' : 'zima');
+  const END_DAY = Q.has('dzienkonca') ? Number(Q.get('dzienkonca')) : 38 + Math.floor(hash(5, 55) * 4);
+  let endState = null, worldOver = false, resetAt = 0;
   const LAMP_OFFSETS = [11, 19, 27, 34];
   const dev = {};
   let worldBorn = null;          // ustawiane przy starcie świata
@@ -291,7 +301,7 @@
     'Zima. Spadł śnieg, jezioro skuwa lód, a ogniska palą się dłużej.',
   ];
   function updateSeason(now) {
-    const y = FORCE_YEAR != null ? FORCE_YEAR : worldBorn == null ? 0 : (((now - worldBorn) / 86400 / YEAR_DAYS) % 1 + 1) % 1;
+    const y = FORCE_YEAR != null ? FORCE_YEAR : endState && endState.kind === 'zima' ? 0.9 : worldBorn == null ? 0 : (((now - worldBorn) / 86400 / YEAR_DAYS) % 1 + 1) % 1;
     yearPos = y;
     const ns = Math.floor(y * 4) % 4;
     if (ns !== season && lookKey >= 0 && FORCE_YEAR == null) moment(SEASON_TEXT[ns], null);
@@ -456,6 +466,14 @@
         pay(c, BUILD.metro.cost); builds.push(s); c.buildJob = { struct: s, col: a }; return;
       }
     }
+    // rakieta (tylko w świecie, który kończy się odlotem)
+    if (dev.rocket && !builds.some((s) => s.kind === 'rocket') && c === camps.find((k) => k.settled && !k.abandoned)) {
+      const late = (nowS() - worldBorn) / 86400 > END_DAY - 3;   // pod koniec wspólnym wysiłkiem, nawet bez pełnych zapasów
+      if (canPay(c, BUILD.rocket.cost) || late) {
+        const col = freeSite(c, BUILD.rocket.w, 30, 160);
+        if (col != null) { clearTrees(col, BUILD.rocket.w); if (canPay(c, BUILD.rocket.cost)) pay(c, BUILD.rocket.cost); const s = mk('rocket', col); builds.push(s); c.buildJob = { struct: s, col }; return; }
+      }
+    }
     const lamps = buildsOf(c, 'lamp').length;
     if (dev.power && powerOn() && lamps < LAMP_OFFSETS.length && canPay(c, BUILD.lamp.cost)) start(mk('lamp', wrapC(c.col + LAMP_OFFSETS[lamps])), BUILD.lamp.cost);
   }
@@ -476,6 +494,7 @@
         while (s.cut < want) { s.cut++; const cc = wrapC(s.a + s.dir * s.cut); for (const r of [s.row - 1, s.row - 2]) { if (at(cc, r) !== LADDER) set(cc, r, AIR); wall[r * TW + cc] = 1; } if (at(cc, s.row) === AIR || at(cc, s.row) === LADDER) { /* jaskinia: tor na moście */ } }
         if (s.progress >= 1) { moment('Tunel połączył dwie osady. Pod ziemią kursuje kolejka – pierwsze metro tego świata.', s.a + s.dir * Math.round(s.len / 2)); rec('event', { text: 'Otwarto metro.' }); }
       }
+      if (s.progress >= 1 && s.kind === 'rocket' && !s.launchAt) { s.launchAt = Math.max(nowS() + 5 * 3600, worldBorn + (END_DAY - 1) * 86400); moment('Rakieta stoi gotowa na wyrzutni. Załoga żegna się z rodzinami i czeka na dzień startu.', s.col); }
       if (s.progress >= 1) { c.buildJob = null; p.state = 'idle'; bump(p, 'built'); if (s.kind === 'hydro') moment('Na górskim potoku stanęła tama z elektrownią wodną. Spadająca woda daje prąd całej okolicy.', s.col); }
       return;
     }
@@ -597,6 +616,10 @@
   const needHut = (c, n) => !c.buildJob && c.huts.length < c.hutSites.length && n >= beds(c) - 3;
   function pickJob(p) {
     const c = campOf(p), n = residents(c).length;
+    if (endState && endState.kind === 'powodz') { // powódź: wszyscy uciekają na najwyższe miejsce w okolicy
+      let best = c.col; for (let d = -160; d <= 160; d += 2) { const cc = wrapC(c.col + d); if (surf[cc] < surf[best]) best = cc; }
+      p.state = 'wander'; p.timer = 3600; routeTo(p, best * T + rint(-6, 6), 0, false); return;
+    }
     if (p.child) { p.state = 'play'; routeTo(p, (c.col + rint(-8, 10)) * T, 0, false); p.timer = 20 + rnd() * 40; return; }
     if (!c.settled) { p.state = 'migrate'; routeTo(p, c.col * T + rint(-6, 6), 0, false); return; }
     const elder = isElder(p);
@@ -855,7 +878,7 @@
       }
     }
     // narodziny: gdy jest miejsce w chatach i jedzenie
-    const room = clamp((beds(c) + 3 - list.length) / 6, 0, 1);   // ciasno: dzieci rodzi się mniej
+    const room = endState ? 0 : clamp((beds(c) + 3 - list.length) / 6, 0, 1);   // ciasno: dzieci rodzi się mniej (pod koniec świata wcale)
     for (const w of list) {
       if (w.sex !== 'K' || !fertile(w) || now - w.lastKid < KID_GAP_S || people.length >= MAX_PEOPLE || c.stock.food < 4) continue;
       const m = list.find((q) => q.id === w.partner);
@@ -865,7 +888,7 @@
       if (!firstBirth) { firstBirth = true; moment(`Urodził${kid.sex === 'K' ? 'a' : ''} się ${kid.name}, pierwsze dziecko tego świata. Rodzice: ${w.name} i ${m.name}.`, c.col); }
     }
     // przybysz z dalekich stron: gdy ktoś samotny nie ma z kim założyć rodziny (albo świat prawie opustoszał)
-    if (now > nextWanderer && people.length < 60 && camps.filter((x) => x.settled && !x.abandoned).length) {
+    if (!endState && now > nextWanderer && people.length < 60 && camps.filter((x) => x.settled && !x.abandoned).length) {
       const lonely = list.find((p) => !p.child && !isElder(p) && p.partner == null && !list.some((q) => q.sex !== p.sex && !q.child && !isElder(q) && q.partner == null && !related(p, q)));
       if (lonely || people.length < 2) {
         nextWanderer = now + 86400 * (0.7 + rnd() * 0.8);
@@ -878,8 +901,81 @@
     }
   }
 
+  // odejście bez grobu (odlot rakietą)
+  function leaveWorld(p, cause) {
+    const c = campOf(p);
+    people.splice(people.indexOf(p), 1);
+    const mate = personById(p.partner); if (mate && !mate.leaving) { mate.partner = null; mate.widowed = false; }
+    if (c.digBusy === p) c.digBusy = null;
+    if (c.buildJob && c.buildJob.who === p) c.buildJob.who = null;
+    for (const fl of c.fields) if (fl.worker === p) fl.worker = null;
+    for (const s of builds) if (s.who === p) s.who = null;
+    if (c.boat && c.boat.who === p) c.boat = null;
+    rec('death', { id: p.id, cause, prof: p.prof, camp: p.home, stat: p.stat });
+  }
+  const CATA_TXT = {
+    powodz: 'Od wielu dni pada bez przerwy, a morze zaczyna się podnosić. Mieszkańcy uciekają na wzgórza.',
+    zima: 'Słońce przygasło. Nadeszła zima, która nie chce się skończyć. Pola zamarzają, a ogniska ledwo grzeją.',
+  };
+  const ROCKET_A = 0.03;   // przyspieszenie rakiety (piksele świata na s²)
+  function endingTick(dt, now) {
+    if (worldOver || worldBorn == null) return;
+    const day = (now - worldBorn) / 86400;
+    const rk = builds.find((s) => s.kind === 'rocket' && s.launchAt && !s.launched);
+    if (rk && now >= rk.launchAt) { // start: załoga odlatuje ku gwiazdom
+      rk.launched = now;
+      const crew = people.filter((p) => !p.child && !isElder(p)).sort(() => rnd() - 0.5).slice(0, 8);
+      for (const p of crew) p.leaving = true;
+      for (const p of crew) leaveWorld(p, p.sex === 'K' ? 'odleciała rakietą ku gwiazdom' : 'odleciał rakietą ku gwiazdom');
+      const names = crew.slice(0, 3).map((p) => p.name).join(', ');
+      const txt = `Rakieta wystartowała! Na pokładzie ${crew.length} osób: ${names}${crew.length > 3 ? ' i inni' : ''}. Lecą tam, gdzie nikt jeszcze nie był.`;
+      moment(txt, rk.col); rec('event', { text: txt });
+      endState = { kind: 'odlot', t0: now };
+    }
+    if (!endState && ENDING === 'katastrofa' && day >= END_DAY) {
+      endState = { kind: CATA, t0: now, level: SEA, acc: 0 };
+      moment(CATA_TXT[CATA], camps[0].col); rec('event', { text: CATA_TXT[CATA] });
+      for (const p of people) if (!p.child && p.state !== 'migrate') { p.route = []; p.state = 'idle'; }
+      if (CATA === 'powodz') weather.cells = [0, 0.5].map((k) => ({ x: wrapX(camps[0].col * T + k * WPX), w: WPX * 0.3, str: 0.95, storm: true, age: 2000, life: 86400 * 4 }));   // ulewa nad całym światem
+    }
+    if (!endState && ENDING === 'wygasniecie' && day >= END_DAY - 6) {
+      endState = { kind: 'wygasniecie', t0: now };
+      const txt = 'Dzieci rodzi się coraz mniej. Starsi mówią, że ten świat zmęczył się życiem i powoli zasypia.';
+      moment(txt, camps[0].col); rec('event', { text: txt });
+      for (const p of people) p.life = Math.min(p.life, ageOf(p) + 86400 * (0.5 + rnd() * 5.5));
+    }
+    if (endState && endState.kind === 'powodz') { // woda podnosi się co ok. półtorej godziny o jeden wiersz
+      endState.acc += dt;
+      if (endState.acc >= 5000 && endState.level > 18) {
+        endState.acc = 0; const row = --endState.level;
+        for (let c = 0; c < TW; c++) if (surf[c] > row && (tile[row * TW + c] === AIR || tile[row * TW + c] === LEAF || tile[row * TW + c] === TRUNK || tile[row * TW + c] === BUSH)) set(c, row, WATER);
+        for (const p of people.slice()) if (p.y > row * T + 3 && !p.hidden) bury(p, 'utonął w powodzi');
+        for (const c of camps) if (surf[c.col] > row && !c.abandoned) { c.abandoned = true; c.fireLit = false; for (const u of c.huts) u.ruin = true; }   // osada pod wodą
+      }
+    }
+    if (endState && endState.kind === 'zima') for (const p of people.slice()) if (rnd() < dt / (86400 * (p.child || isElder(p) ? 0.8 : 1.5))) bury(p, 'zamarzł');
+    if (people.length === 0 || (endState && endState.kind === 'odlot' && now - endState.t0 > 86400) || day > END_DAY + 10) finishWorld();
+  }
+  const END_TXT = {
+    odlot: 'Rakieta zniknęła wśród gwiazd. Ci, którzy zostali, długo patrzą w niebo. Ten świat dobiega końca, a gdzieś daleko rodzi się nowy.',
+    powodz: 'Woda zakryła cały świat. Zostały tylko szczyty gór i pamięć o ludziach, którzy tu żyli. Gdzieś daleko rodzi się nowy świat.',
+    zima: 'Ostatnie ognisko zgasło pod śniegiem. Świat zamarzł w ciszy. Gdzieś daleko rodzi się nowy.',
+    wygasniecie: 'Odszedł ostatni mieszkaniec. Las powoli zarasta ścieżki i ruiny. Gdzieś daleko rodzi się nowy świat.',
+    wymarcie: 'Nie został nikt. Ten świat zasypia, a gdzieś daleko rodzi się nowy.',
+  };
+  function finishWorld() {
+    if (worldOver) return;
+    worldOver = true;
+    const how = endState ? endState.kind : people.length ? 'czas' : 'wymarcie', days = Math.floor((nowS() - worldBorn) / 86400) + 1;
+    moment(END_TXT[how] || END_TXT.wymarcie, camps[0].col);
+    rec('end', { how, days });
+    resetAt = performance.now() + (Q.has('reset') ? Number(Q.get('reset')) * 1000 : 50000);   // podpis końca wisi chwilę, potem nowy świat
+    console.log('KONIEC', how, 'dzien', days, 'ludzi', people.length, 'urodzonych', bornCount);
+  }
+
   let seedAcc = 0, pathAcc = 0;
   function simulate(dt) {
+    if (worldOver) return;
     updateSeason(nowS()); weatherTick(dt, nowS());
     const h = solar(H0), night = h >= 21 || h < 5.5, evening = h >= 19 && h < 21, now = nowS();
     for (const p of people.slice()) {
@@ -887,7 +983,7 @@
       if (ageOf(p) >= p.life) { bury(p); continue; }
       const c = campOf(p);
       const storm = p.y <= surf[Math.floor(p.x / T)] * T + 2 && precipAt(c.col * T) > 0.6; // w ulewie chowają się (górnicy pod ziemią pracują dalej)
-      if ((night || evening || storm) && p.state !== 'migrate') {
+      if ((night || evening || storm) && p.state !== 'migrate' && !(endState && endState.kind === 'powodz')) {
         if (!['home', 'rest'].includes(p.state)) {
           if (c.digBusy === p) c.digBusy = null;
           if (c.buildJob && c.buildJob.who === p) c.buildJob.who = null;
@@ -932,7 +1028,8 @@
       }
     }
     if (worldBorn == null) worldBorn = now;
-    for (const d of DEVS) if (!dev[d.id] && now - worldBorn >= d.day * 86400 && (people.length >= d.min || now - worldBorn >= d.day * 1.25 * 86400)) {
+    endingTick(dt, now);
+    for (const d of DEVS) if (!dev[d.id] && (!d.only || d.only === ENDING) && now - worldBorn >= d.day * 86400 && (people.length >= d.min || now - worldBorn >= d.day * 1.25 * 86400)) {
       dev[d.id] = now; moment(d.text, d.at ? d.at() : camps[0].col + 40); rec('event', { text: d.text });
       for (const p of people) if (!p.child && !isElder(p) && rnd() < 0.25) p.prof = null;   // część ludzi zmienia zajęcie
     }
@@ -957,14 +1054,14 @@
   const SAVE_KEY = 'terrarium-swiat-v3';
   const b64 = { enc: (u8) => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); }, dec: (str) => Uint8Array.from(atob(str), (c) => c.charCodeAt(0)) };
   function saveWorld() {
-    if (TEST) return;
+    if (TEST || worldOver) return;
     const data = {
       v: 3, seed: SEED, savedAt: simNow, real: Date.now(),
       tile: b64.enc(tile), wall: b64.enc(wall), traffic: Array.from(traffic, (v) => Math.round(v)),
       trees: trees.map((t) => ({ col: t.col, base: t.base, h: t.h, r: t.r, hp: t.hp, top: t.top, pine: t.pine, felled: !!t.felled, regrowAt: t.regrowAt || 0 })),
       bushes, dev, worldBorn, moments, firstDeath, weather, builds: builds.map(({ who, ...s }) => s),
       camps: camps.map((c) => ({ ...c, buildJob: c.buildJob ? { col: c.buildJob.col, rebuild: !!c.buildJob.rebuild, totem: !!c.buildJob.totem, storey: !!c.buildJob.storey, bi: c.buildJob.struct ? builds.indexOf(c.buildJob.struct) : -1 } : null, digBusy: null, boat: null, fields: c.fields.map((fl) => ({ col: fl.col, planted: fl.planted, g: fl.g || 0 })) })),
-      nextId, bornCount, nextWanderer, firsts: [firstBirth, firstPair, firstWanderer],
+      nextId, bornCount, nextWanderer, firsts: [firstBirth, firstPair, firstWanderer], endState,
       people: people.map((p) => ({ hidden: false, x: p.x, skin: p.skin, cloth: p.cloth, hair: p.hair, child: p.child, ate: p.ate, sitAng: p.sitAng, speed: p.speed, home: p.home, born: p.born, life: p.life, migrating: p.state === 'migrate',
         id: p.id, sex: p.sex, name: p.name, surname: p.surname, maiden: p.maiden, father: p.father, mother: p.mother, fatherName: p.fatherName, motherName: p.motherName, partner: p.partner, partnerName: p.partnerName, widowed: p.widowed, kids: p.kids, lastKid: p.lastKid, prof: p.prof, profs: p.profs, gen: p.gen, trait: p.trait, origin: p.origin, stat: p.stat })),
     };
@@ -998,7 +1095,7 @@
         if (q.migrating) p.state = 'idle';
       }
     }
-    nextId = d.nextId || nextId; bornCount = d.bornCount || 0; nextWanderer = d.nextWanderer || 0;
+    nextId = d.nextId || nextId; bornCount = d.bornCount || 0; nextWanderer = d.nextWanderer || 0; endState = d.endState || null;
     [firstBirth, firstPair, firstWanderer] = d.firsts || [false, false, false];
     Object.assign(dev, d.dev || {}); for (const k in dev) dev[k] -= off;
     worldBorn = d.worldBorn != null ? d.worldBorn - off : (camps[0] ? camps[0].founded : null);
@@ -1279,6 +1376,56 @@
     }
   }
   // linie elektryczne od elektrowni do osady
+  // rakieta: wieża startowa, kadłub rosnący w czasie budowy, start z ogniem i dymem
+  const rocketAlt = (s) => (s.launched ? 0.5 * ROCKET_A * Math.pow(nowS() - s.launched, 2) : 0);
+  function drawRocket(s, camX, camY, t) {
+    const x = Math.round(sxOf(s.col * T + 2, camX)), gy = groundY(s.col) - camY;
+    if (x < -60 || x > VW + 60) return;
+    ctx.fillStyle = '#5a5a62'; ctx.fillRect(x - 10, gy - 2, 21, 2);
+    ctx.fillStyle = '#7a6a4a'; ctx.fillRect(x + 7, gy - 32, 1, 30); for (let k = 0; k < 6; k++) ctx.fillRect(x + 5, gy - 6 - k * 5, 3, 1);
+    const H = 26, alt = Math.round(rocketAlt(s)), hb = done(s) ? H : Math.max(1, Math.floor(H * s.progress)), bot = gy - 2 - alt;
+    if (s.progress < 1) scaffold(x - 9, gy, 19, s.progress);
+    if (bot < -400) return;
+    ctx.fillStyle = '#e8e8ee'; ctx.fillRect(x - 2, bot - hb, 5, hb);
+    ctx.fillStyle = '#c8c8d0'; ctx.fillRect(x + 2, bot - hb, 1, hb);
+    if (done(s)) {
+      ctx.fillStyle = '#c03a2a'; ctx.fillRect(x - 1, bot - hb - 2, 3, 2); ctx.fillRect(x, bot - hb - 4, 1, 2);
+      ctx.fillRect(x - 4, bot - 6, 2, 6); ctx.fillRect(x + 3, bot - 6, 2, 6);
+      ctx.fillStyle = '#6ac8ff'; ctx.fillRect(x, bot - hb + 6, 1, 2);
+    }
+    if (s.launched) {
+      const f = Math.floor(t * 12) % 3;
+      for (let i = 0; i < 6 + f * 2; i++) { ctx.fillStyle = i < 2 ? '#fff6c0' : i < 5 ? '#ffb040' : '#e05a20'; ctx.fillRect(x - 1 + ((i + f) % 3), bot + i, 1, 1); }
+      const since = nowS() - s.launched;
+      if (since < 1200) for (let k = 0; k < 14; k++) { // dym przy wyrzutni i smuga za rakietą
+        const a = (k * 37 % 100) / 100, sy = gy - 3 - (alt * a), sz = 3 + k % 4 + since / 200;
+        ctx.fillStyle = `rgba(220,220,226,${0.5 * (1 - since / 1200) * (1 - a * 0.6)})`;
+        ctx.fillRect(Math.round(x - sz / 2 + Math.sin(k * 1.7 + t) * (2 + a * 6)), Math.round(sy), Math.round(sz), Math.round(sz * 0.7));
+      }
+    } else if (s.launchAt) { ctx.fillStyle = 'rgba(240,240,244,0.6)'; ctx.fillRect(x - 4 + Math.floor(t * 3) % 3, gy - 4, 3, 2); }
+  }
+  // niebo po odkryciu lotów: balony nad osadami i samolot okrążający świat
+  function drawSkyThings(camX, camY, t) {
+    if (!dev.flight) return;
+    const night = sunAt(H0) < 0.3, live = camps.filter((c) => c.settled && !c.abandoned).slice(0, 2), topY = minSurf * T - camY;
+    live.forEach((c, i) => {
+      const x = Math.round(sxOf(wrapX(c.col * T + (i ? -1 : 1) * t * 1.1 + i * 300), camX)), y = Math.round(topY - 34 - i * 14 + Math.sin(t * 0.4 + i) * 3);
+      if (x < -20 || x > VW + 20) return;
+      const cols = i ? ['#3a6aa8', '#f0d060'] : ['#c03a2a', '#f0e0c0'];
+      for (let r = 0; r < 9; r++) { const w = [3, 5, 7, 7, 7, 7, 5, 3, 1][r]; for (let k = 0; k < w; k++) { ctx.fillStyle = cols[(k + (r > 6 ? 1 : 0)) % 2]; ctx.fillRect(x - (w >> 1) + k, y + r, 1, 1); } }
+      ctx.fillStyle = '#4a3a2a'; ctx.fillRect(x - 2, y + 9, 1, 3); ctx.fillRect(x + 2, y + 9, 1, 3); ctx.fillStyle = '#8a5a32'; ctx.fillRect(x - 2, y + 12, 5, 2);
+      if (night || Math.floor(t * 2) % 7 === 0) { ctx.fillStyle = '#ffb040'; ctx.fillRect(x, y + 9, 1, 1); }
+    });
+    if (nowS() - dev.flight > 86400) { // samolot
+      const px = wrapX(t * 22 + 700), x = Math.round(sxOf(px, camX)), y = Math.round(topY - 58 + Math.sin(t * 0.2) * 4);
+      if (x > -30 && x < VW + 30) {
+        ctx.fillStyle = 'rgba(240,240,250,0.35)'; ctx.fillRect(x - 40, y + 1, 32, 1);
+        ctx.fillStyle = '#d8d8e0'; ctx.fillRect(x - 6, y, 10, 2); ctx.fillStyle = '#c03a2a'; ctx.fillRect(x - 2, y - 2, 3, 1); ctx.fillRect(x - 2, y + 2, 3, 1); ctx.fillRect(x - 7, y - 2, 1, 2);
+        ctx.fillStyle = Math.floor(t * 20) % 2 ? '#3a3a3a' : '#9a9aa2'; ctx.fillRect(x + 4, y - 1, 1, 4);
+        if (night) { ctx.fillStyle = Math.floor(t * 2) % 2 ? '#ff4040' : '#40ff60'; ctx.fillRect(x - 2, y - 2, 1, 1); }
+      }
+    }
+  }
   // metro: tory w tunelu i kolejka jeżdżąca tam i z powrotem
   function drawMetro(s, camX, camY, t) {
     const y = s.row * T - camY - 1, n = s.cut;
@@ -1316,6 +1463,7 @@
   function drawBuild(s, camX, camY, t, night, dt) {
     if (s.kind === 'bridge') { drawBridge(s, camX, camY); return; }
     if (s.kind === 'metro') { drawMetro(s, camX, camY, t); return; }
+    if (s.kind === 'rocket') { drawRocket(s, camX, camY, t); return; }
     const W = BUILD[s.kind].w, x = Math.round(sxOf(s.col * T + 2, camX)), y = groundY(s.col) - camY;
     if (x < -60 || x > VW + 60) return;
     if (s.progress < 1) { if (s.kind !== 'lamp') scaffold(x - W * T - 2, s.kind === 'hydro' || s.kind === 'watermill' ? groundY(s.col - 2) - camY : y, W * T * 2 + 5, s.progress); return; }
@@ -1607,6 +1755,7 @@
 
   // ---------- pętla ----------
   const saved = loadWorld();
+  if (!saved && people.length >= 2) moment(`Nowy świat. Przy pierwszym ognisku siedzi dwoje ludzi: ${people[0].name} i ${people[1].name}. Od nich zaczyna się historia.`, camp.col);
   // czy w wylosowanym świecie da się żyć i rozwijać (potok na młyn, woda na most, miejsca na budowle)
   const worldOk = () => !!creek && spans.length > 0 && [['forge', 48, 110], ['windmill', 50, 110], ['turbine', 56, 130]].every(([k, a, b]) => freeSite(camps[0], BUILD[k].w, a, b) != null);
   if (IS_TESTRUN) console.log('SWIAT', SEED, worldOk(), JSON.stringify(BIOMES.map(([c, k]) => c + ':' + ['laka', 'las', 'gory', 'pust', 'morze'][k])), 'jezioro', lakeA, 'mosty', spans.length);
@@ -1633,6 +1782,7 @@
     for (const sp of spans) { const n = spanLen(sp); for (let k = 1; k <= n; k++) set(sp.a + k, sp.row, BRIDGE); mk('bridge', sp.a, { a: sp.a, b: sp.b, row: sp.row, L: n, R: 0, acc: 0 }); }
     for (let i = 0; i < 5; i++) c.fields.push({ col: wrapC(c.col + FIELD_OFFSETS[i]), planted: nowS(), g: 0.3 + i * 0.15, worker: null });
     c.totem = { col: wrapC(c.col + TOTEM_OFFSET), progress: 1 };
+    const rc = freeSite(c, 3, 30, 160); if (rc != null) { clearTrees(rc, 3); mk('rocket', rc, Q.get('demo') === 'rakieta' ? { launchAt: nowS() - 100, launched: nowS() - Number(Q.get('lot') || 60) } : {}); }
   }
   // nadrabianie czasu świata (po zamknięciu aplikacji albo uśpieniu komputera), krok 2 s
   const MAX_CATCH_S = 12 * 86400;
@@ -1643,6 +1793,7 @@
     for (let k = 0; k < awayS; k += 2) {
       const d0 = Math.floor(simNow / 86400000);
       simNow += 2000; H0 = campHour(); simulate(2);
+      if (worldOver) break;
       if (logDays && Math.floor(simNow / 86400000) !== d0) console.log('DZIEN', d0 + 1, 'ludzi', people.length, 'dzieci', people.filter((p) => p.child).length, 'par', people.filter((p) => p.partner != null).length / 2, 'osad', camps.filter((c) => c.settled && !c.abandoned).length, 'ur', bornCount, 'odkr', Object.keys(dev).length, 'jedz', camps.reduce((n, c) => n + c.stock.food, 0));
     }
     catchingUp = false;
@@ -1679,6 +1830,16 @@
     flushDb();
   }, 5000);
   addEventListener('beforeunload', flushDb);
+  // nowy świat: po końcu cyklu nowe ziarno, czysty zapis i przeładowanie
+  function resetWorld() {
+    resetAt = 0; flushDb();
+    if (TEST) { console.log('NOWY SWIAT (test: bez przeładowania)'); return; }
+    localStorage.removeItem(SAVE_KEY);
+    localStorage.setItem('terrarium-ziarno', String(1 + Math.floor(Math.random() * 2e9)));
+    console.log('NOWY SWIAT');
+    setTimeout(() => location.reload(), 600);
+  }
+  setInterval(() => { if (worldOver && resetAt && performance.now() >= resetAt) resetWorld(); }, 1000);
 
   // ---------- karta mieszkańca (kliknięcie w postać) ----------
   const cardEl = document.getElementById('card');
@@ -1785,7 +1946,7 @@
   setInterval(() => { if (renderPaused || performance.now() - lastDraw > 800) step(performance.now()); }, 250);
   // kamera tapety: zwykle nad obozem, czasem powoli płynie do kogoś, kto pracuje dalej
   let autoTarget = null, autoCamp = null, autoUntil = 0, skyLook = false;
-  const skyThings = () => false;   // uzupełniane w etapie nieba
+  const skyThings = () => !!dev.flight;
   function autoCamera(dt) {
     const now = performance.now() / 1000;
     if (now > autoUntil) {
@@ -1837,6 +1998,12 @@
     }
     updateMoment(performance.now());
     if (IS_WALL) autoCamera(dt);
+    const rk = builds.find((s) => s.kind === 'rocket' && s.launched && nowS() - s.launched < 900);
+    if (rk && (IS_WALL || MODE === 'okno')) { // kamera leci za rakietą do nieba
+      const cc = wrapC(Math.floor((camX + VW / 2) / T)), base = Math.min(surf[cc], surf[camp.col]) * T - VH * 0.56;
+      camYWant = groundY(rk.col) - 30 - rocketAlt(rk) - VH * 0.5 - base;
+      if (IS_WALL) { autoTarget = null; autoCamp = { col: rk.col }; autoUntil = performance.now() / 1000 + 30; } else if (!drag) camTarget = wrapX(rk.col * T - VW / 2);
+    }
     if (keys.has('ArrowLeft')) { camX = wrapX(camX - 120 * Math.min(0.1, dt)); camTarget = null; }
     if (keys.has('ArrowRight')) { camX = wrapX(camX + 120 * Math.min(0.1, dt)); camTarget = null; }
     if (keys.has('ArrowUp')) { camYOff -= 90 * Math.min(0.1, dt); camYWant = camYOff; }
@@ -1854,6 +2021,7 @@
     drawCreek(camX, camY, t);
     const campSol = solar(H0), campNight = campSol >= 19.5 || campSol < 6;
     drawWires(camX, camY);
+    drawSkyThings(camX, camY, t);
     for (const s of builds) drawBuild(s, camX, camY, t, campNight, dt);
     for (const c of camps) { drawFields(c, camX, camY, t); drawStock(c, camX, camY); for (const u of c.huts) drawHut(u, camX, camY, campNight, t); drawTotem(c, camX, camY); drawSnowman(c, camX, camY); if (c.fireLit) drawFire(c, camX, camY, t, campNight); drawBoat(c, camX, camY, t); }
     for (const p of people) drawPerson(p, camX, camY, t);
