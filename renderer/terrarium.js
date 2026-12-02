@@ -52,6 +52,7 @@
   const dWrap = (a, b) => { let d = (b - a) % WPX; if (d > WPX / 2) d -= WPX; if (d < -WPX / 2) d += WPX; return d; }; // najkrótsza droga a→b
 
   // ---------- kafelki ----------
+  const GRAVE = 16;
   const AIR = 0, DIRT = 1, GRASS = 2, STONE = 3, WATER = 4, SAND = 5, TRUNK = 6, LEAF = 7, PATH = 8, SNOW = 9, ORE = 10, LADDER = 11, BUSH = 12, TORCH = 13, CACTUS = 14, PINE = 15;
   const SOLID = new Set([DIRT, GRASS, STONE, SAND, PATH, ORE, SNOW]);
   const tile = new Uint8Array(TW * TH);
@@ -119,41 +120,33 @@
     }
     trees.push({ col: c, base, h, r: pine ? 3 : r, hp: 5, top, pine });
   };
-  const nearCamp = (c) => { const d = dWrap(camp.col * T, c * T) / T; return d > -16 && d < 30; };
+  const camps = [];
+  // drzewa nie rosną przy ognisku, szybie ani na miejscach pod chaty
+  const nearCamp = (c) => (camps.length ? camps : [camp]).some((k) => { const d = Math.round(dWrap(k.col * T, c * T) / T); return Math.abs(d) < 5 || (d >= -9 && d <= -5) || [7, 15, 23, -16, 31].some((o) => Math.abs(d - o) <= 4); });
   const okTree = (c) => at(c, surf[c]) === GRASS && at(c, surf[c] - 1) === AIR && !nearCamp(c) && !trees.some((t) => Math.abs(dWrap(t.col * T, c * T)) < 4 * T) && surf[c] < SEA;
   for (let c = 0; c < TW; c++) {
     const b = biomeOf[c], p = b === B.LAS ? 0.3 : b === B.LAKA ? 0.06 : b === B.GORY ? 0.12 : 0;
     if (rnd() < p && okTree(c)) plantTree(c);
     if (b === B.PUSTYNIA && rnd() < 0.05 && at(c, surf[c]) === SAND) { const h = rint(2, 4); for (let i = 1; i <= h; i++) set(c, surf[c] - i, CACTUS); }
   }
+  const TREES0 = trees.length;
   const bushes = [];
   for (let k = 0; k < 40; k++) { const c = rint(0, TW - 1); if ((biomeOf[c] === B.LAKA || biomeOf[c] === B.LAS) && at(c, surf[c]) === GRASS && at(c, surf[c] - 1) === AIR && !nearCamp(c)) { set(c, surf[c] - 1, BUSH); bushes.push({ col: c, berries: 3 }); } }
 
-  // ---------- plan kopania ----------
-  const shaftCol = wrapC(camp.col - 7), shaftTop = surf[shaftCol], floorRow = shaftTop + 11;
-  const digPlan = [];
-  for (let r = shaftTop; r < floorRow; r++) digPlan.push({ c: shaftCol, r, ladder: true });
-  for (let k = 1; k <= 24; k++) { digPlan.push({ c: wrapC(shaftCol - k), r: floorRow - 1 }); digPlan.push({ c: wrapC(shaftCol - k), r: floorRow - 2 }); }
-  for (let k = 24; k <= 30; k++) for (let r = floorRow - 1; r >= floorRow - 4; r--) digPlan.push({ c: wrapC(shaftCol - k), r });
-  let digIdx = 0, digBusy = null;
-
-  // ---------- obóz ----------
-  const stock = { wood: 0, food: 4 };
-  const huts = [];
-  const hutSites = [7, 15, 23, -16, 31].map((d) => wrapC(camp.col + d));
-  let buildJob = null;
-
-
-  // ---------- gospodarka (tempo dobrane do tygodni obserwacji) ----------
-  const HUT_WOOD = 24;            // drewna na chatę
-  const HUT_BUILD_S = 1500;       // sekund pracy przy budowie
-  const DIG_S = 150;               // sekund kopania jednego kafelka
-  const EAT_EVERY_S = 6 * 3600;   // każdy je raz na 6 godzin
-  const FIRE_WOOD_S = 2 * 3600;   // ognisko zjada 1 drewno na 2 godziny nocy
-  const BIRTH_EVERY_S = 12 * 3600; // najczęściej co 4 godziny
-  const CHILD_GROW_S = 3 * 86400; // dziecko dorasta w 2 dni
+  // ---------- gospodarka i życie (tempo dobrane do tygodni obserwacji) ----------
+  const HUT_WOOD = 24;              // drewna na chatę
+  const HUT_BUILD_S = 1500;         // sekund pracy przy budowie
+  const DIG_S = 150;                // sekund kopania jednego kafelka
+  const EAT_EVERY_S = 6 * 3600;     // każdy je raz na 6 godzin
+  const FIRE_WOOD_S = 2 * 3600;     // ognisko spala 1 drewno na 2 godziny nocy
+  const BIRTH_EVERY_S = 12 * 3600;  // w osadzie rodzi się najwyżej jedno dziecko na 12 godzin
+  const CHILD_GROW_S = 3 * 86400;   // dzieciństwo: 3 dni
+  const LIFE_S = [18 * 86400, 30 * 86400]; // długość życia: 18–30 dni
   const BERRY_REGROW_S = 1800;
   const TREE_REGROW_S = [3600, 7200];
+  const FOUND_EVERY_S = 2 * 86400;  // nowa osada najwyżej raz na 2 dni z jednego obozu
+  const HUT_OFFSETS = [7, 15, 23, -16, 31];
+  const GRAVE_OFFSETS = [-10, -11, -12, -13, -19, -20, -21, -22, -23, -24, -25, -26];
 
   // ---------- pora dnia (zależna od miejsca na pierścieniu) ----------
   // simNow: czas świata w ms (zwykle równy zegarowi komputera; w trybie testowym może biec szybciej)
@@ -166,44 +159,77 @@
   };
   const nowS = () => simNow / 1000;
   let H0 = campHour();
+  // godzina w pierwszym obozie = godzina na twoim zegarze; dalej na wschód/zachód przesunięta
   const hourAtX = (x) => ((H0 + dWrap(camp.col * T, x) / WPX * 24) % 24 + 24) % 24;
   const sunAt = (h) => sm(5.2, 7.2, h) * (1 - sm(18.3, 20.3, h));
+
+  // ---------- osady ----------
+  const makeDig = (col) => {
+    const shaftCol = wrapC(col - 7), shaftTop = surf[shaftCol], floorRow = shaftTop + 11, plan = [];
+    for (let r = shaftTop; r < floorRow; r++) plan.push({ c: shaftCol, r, ladder: true });
+    for (let k = 1; k <= 24; k++) { plan.push({ c: wrapC(shaftCol - k), r: floorRow - 1 }); plan.push({ c: wrapC(shaftCol - k), r: floorRow - 2 }); }
+    for (let k = 24; k <= 30; k++) for (let r = floorRow - 1; r >= floorRow - 4; r--) plan.push({ c: wrapC(shaftCol - k), r });
+    return { shaftCol, shaftTop, floorRow, plan, idx: 0 };
+  };
+  function makeCamp(col, settled) {
+    const c = {
+      id: camps.length ? Math.max(...camps.map((x) => x.id)) + 1 : 0, col, settled, founded: nowS(),
+      stock: { wood: 0, food: settled ? 4 : 6 }, huts: [], hutSites: HUT_OFFSETS.map((d) => wrapC(col + d)), buildJob: null,
+      lastBirth: nowS(), fireAcc: 0, fireLit: settled, lastFound: nowS(), dig: makeDig(col), digBusy: null, graves: 0, empty: 0, abandoned: false,
+    };
+    camps.push(c);
+    return c;
+  }
+  const campById = (id) => camps.find((c) => c.id === id) || camps[0];
+  const campOf = (p) => campById(p.home);
+  const groundY = (col) => { col = wrapC(col); for (let y = 0; y < TH; y++) { const t = tile[y * TW + col]; if (SOLID.has(t) || (t === LADDER && (y === 0 || tile[(y - 1) * TW + col] !== LADDER))) return y * T; } return HPX; };
 
   // ---------- istoty ----------
   const SKIN = ['#c98a5e', '#a8714c', '#e0a77a', '#8a5a3c', '#d6955f'];
   const CLOTH = ['#5a7d4a', '#7a4a3a', '#4a5f8a', '#8a7a3a', '#6a4a7a', '#3a6a6a', '#9a5a3a'];
-  const groundY = (col) => { col = wrapC(col); for (let y = 0; y < TH; y++) { const t = tile[y * TW + col]; if (SOLID.has(t) || (t === LADDER && y === shaftTop)) return y * T; } return HPX; };
   const people = [];
-  const newPerson = (x, child) => people.push({
-    x: wrapX(x), y: groundY(Math.floor(wrapX(x) / T)), route: [], state: 'idle', timer: 0, carry: null, face: 1, frame: 0,
-    skin: SKIN[rint(0, SKIN.length - 1)], cloth: CLOTH[rint(0, CLOTH.length - 1)], hair: rnd() < 0.5 ? '#2a1a12' : '#5a3a22',
-    child: !!child, grow: child ? CHILD_GROW_S : 0, ate: 0, job: null, sitAng: rnd() * 6.28, speed: 9 + rnd() * 4,
-  });
-  for (let i = 0; i < 7; i++) newPerson(camp.col * T + rint(-24, 24), false);
-  newPerson(camp.col * T + 6, true);
+  const newPerson = (x, child, home, ageS = 0) => {
+    const p = {
+      x: wrapX(x), y: groundY(Math.floor(wrapX(x) / T)), route: [], state: 'idle', timer: 0, carry: null, face: 1, frame: 0,
+      skin: SKIN[rint(0, SKIN.length - 1)], cloth: CLOTH[rint(0, CLOTH.length - 1)], hair: rnd() < 0.5 ? '#2a1a12' : '#5a3a22',
+      child: !!child, ate: 0, job: null, sitAng: rnd() * 6.28, speed: 9 + rnd() * 4,
+      home, born: nowS() - ageS, life: LIFE_S[0] + rnd() * (LIFE_S[1] - LIFE_S[0]),
+    };
+    people.push(p);
+    return p;
+  };
+  const ageOf = (p) => nowS() - p.born;
+  const isElder = (p) => ageOf(p) > p.life * 0.75;
 
-  const shaftX = shaftCol * T + 2;
+  makeCamp(camp.col, true);
+  for (let i = 0; i < 7; i++) newPerson(camp.col * T + rint(-24, 24), false, 0, CHILD_GROW_S + rnd() * 12 * 86400);
+  newPerson(camp.col * T + 6, true, 0, rnd() * 86400);
+
   const routeTo = (p, tx, ty, under) => {
-    const route = [];
-    if (p.y > shaftTop * T + 1) { route.push({ x: shaftX, y: p.y, mode: 'free' }); route.push({ x: shaftX, y: shaftTop * T, mode: 'free' }); }
+    const D = campOf(p).dig, shaftX = D.shaftCol * T + 2, route = [];
+    if (p.y > groundY(Math.floor(p.x / T)) + 1 || p.y > surf[Math.floor(p.x / T)] * T + 1) { // pod ziemią: najpierw wyjść szybem
+      route.push({ x: shaftX, y: p.y, mode: 'free' }); route.push({ x: shaftX, y: D.shaftTop * T, mode: 'free' });
+    }
     if (under) { route.push({ x: shaftX, mode: 'surf' }); route.push({ x: shaftX, y: ty, mode: 'free' }); route.push({ x: wrapX(tx), y: ty, mode: 'free' }); }
     else route.push({ x: wrapX(tx), mode: 'surf' });
     p.route = route;
   };
 
-  // Praca tylko wtedy, gdy czegoś brakuje; poza tym odpoczynek, spacery, rozmowy przy ognisku.
-  const foodTarget = () => 6 + people.length * 2;
-  const woodTarget = () => 8 + (needHut() ? HUT_WOOD : 0);
-  const beds = () => 6 + huts.filter((u) => u.progress >= 1).length * 3;
-  const needHut = () => !buildJob && huts.length < hutSites.length && people.length >= beds() - 1;
+  // ---------- decyzje: praca tylko gdy czegoś brakuje ----------
+  const residents = (c) => people.filter((p) => p.home === c.id);
+  const beds = (c) => 6 + c.huts.filter((u) => u.progress >= 1).length * 3;
+  const needHut = (c, n) => !c.buildJob && c.huts.length < c.hutSites.length && n >= beds(c) - 1;
   function pickJob(p) {
-    if (p.child) { p.state = 'play'; routeTo(p, (camp.col + rint(-8, 10)) * T, 0, false); p.timer = 20 + rnd() * 40; return; }
-    if (needHut() && stock.wood >= HUT_WOOD) {
-      const col = hutSites[huts.length]; buildJob = { col, hut: { col, progress: 0 } }; huts.push(buildJob.hut); stock.wood -= HUT_WOOD;
+    const c = campOf(p), n = residents(c).length;
+    if (p.child) { p.state = 'play'; routeTo(p, (c.col + rint(-8, 10)) * T, 0, false); p.timer = 20 + rnd() * 40; return; }
+    if (!c.settled) { p.state = 'migrate'; routeTo(p, c.col * T + rint(-6, 6), 0, false); return; }
+    const elder = isElder(p);
+    if (needHut(c, n) && c.stock.wood >= HUT_WOOD) {
+      const col = c.hutSites[c.huts.length]; c.buildJob = { col, hut: { col, progress: 0 } }; c.huts.push(c.buildJob.hut); c.stock.wood -= HUT_WOOD;
     }
-    if (buildJob && !buildJob.who) { buildJob.who = p; p.state = 'build'; routeTo(p, buildJob.col * T + 6, 0, false); return; }
-    const r = rnd();
-    const wantFood = stock.food < foodTarget(), wantWood = stock.wood < woodTarget();
+    if (!elder && c.buildJob && !c.buildJob.who) { c.buildJob.who = p; p.state = 'build'; routeTo(p, c.buildJob.col * T + 6, 0, false); return; }
+    const r = rnd() * (elder ? 1.8 : 1);
+    const wantFood = c.stock.food < 6 + n * 2, wantWood = c.stock.wood < 8 + (needHut(c, n) ? HUT_WOOD : 0);
     if (wantFood && r < 0.5) {
       const b = bushes.filter((x) => x.berries > 0).map((x) => ({ x, d: Math.abs(dWrap(p.x, x.col * T)) })).sort((a, b2) => a.d - b2.d);
       if (b.length) { const t = b[rint(0, Math.min(3, b.length - 1))].x; p.job = t; p.state = 'gather'; routeTo(p, t.col * T + 2, 0, false); return; }
@@ -212,31 +238,38 @@
       const live = trees.filter((t) => t.hp > 0).map((t) => ({ t, d: Math.abs(dWrap(p.x, t.col * T)) })).sort((a, b) => a.d - b.d);
       if (live.length) { const t = live[rint(0, Math.min(2, live.length - 1))].t; p.job = t; p.state = 'chop'; routeTo(p, t.col * T - 3 * Math.sign(dWrap(p.x, t.col * T) || 1), 0, false); return; }
     }
-    if (!digBusy && digIdx < digPlan.length && r < 0.4) {
-      const d = digPlan[digIdx]; digBusy = p; p.job = d; p.state = 'dig';
-      if (d.ladder) routeTo(p, d.c * T + 2, d.r * T, d.r > shaftTop);
-      else routeTo(p, (d.c + 1) * T + 2, floorRow * T, true);
+    const D = c.dig;
+    if (!c.digBusy && D.idx < D.plan.length && r < 0.4) {
+      const d = D.plan[D.idx]; c.digBusy = p; p.job = d; p.state = 'dig';
+      if (d.ladder) routeTo(p, d.c * T + 2, d.r * T, d.r > D.shaftTop);
+      else routeTo(p, (d.c + 1) * T + 2, D.floorRow * T, true);
       return;
     }
+    // odwiedziny w sąsiedniej osadzie
+    const others = camps.filter((o) => o !== c && o.settled && !o.abandoned && Math.abs(dWrap(c.col * T, o.col * T)) < 260 * T);
+    if (others.length && r < 0.47 && rnd() < 0.15) { const o = others[rint(0, others.length - 1)]; p.state = 'visit'; p.visit = o.id; routeTo(p, o.col * T + rint(-10, 10), 0, false); p.timer = 600 + rnd() * 1200; return; }
     // wolny czas: spacer albo odpoczynek przy obozie
     if (r < 0.7) { p.state = 'wander'; routeTo(p, p.x + rint(-80, 80), 0, false); p.timer = 30 + rnd() * 90; }
-    else { p.state = 'wander'; routeTo(p, camp.col * T + rint(-20, 20), 0, false); p.timer = 120 + rnd() * 300; }
+    else { p.state = 'wander'; routeTo(p, c.col * T + rint(-20, 20), 0, false); p.timer = 120 + rnd() * 300; }
   }
 
   function arrive(p) {
-    const s = p.state;
+    const s = p.state, c = campOf(p);
     if (s === 'chop') { p.state = 'chopping'; p.timer = 60 + rnd() * 60; }
     else if (s === 'gather') { p.state = 'picking'; p.timer = 25 + rnd() * 20; }
     else if (s === 'dig') { p.state = 'digging'; p.timer = DIG_S; }
     else if (s === 'build') { p.state = 'building'; }
-    else if (s === 'carry') { if (p.carry === 'wood') stock.wood++; if (p.carry === 'food') stock.food++; p.carry = null; p.state = 'idle'; }
+    else if (s === 'carry') { if (p.carry === 'wood') c.stock.wood++; if (p.carry === 'food') c.stock.food++; p.carry = null; p.state = 'idle'; }
     else if (s === 'home') p.state = 'rest';
+    else if (s === 'migrate') { if (!c.settled) { c.settled = true; c.fireLit = true; c.founded = nowS(); } p.state = 'idle'; }
+    else if (s === 'visit') { p.state = 'visiting'; }
     else p.state = 'idle';
   }
 
   function workTick(p, dt) {
     p.timer -= dt;
-    const home = () => routeTo(p, camp.col * T + rint(-4, 4), 0, false);
+    const c = campOf(p);
+    const home = () => routeTo(p, c.col * T + rint(-4, 4), 0, false);
     if (p.state === 'chopping' && p.timer <= 0) {
       const t = p.job;
       if (t.hp > 0) t.hp--;
@@ -252,28 +285,29 @@
       p.carry = 'food'; p.state = 'carry'; home();
     }
     if (p.state === 'digging' && p.timer <= 0) {
-      const d = p.job;
+      const d = p.job, D = c.dig;
       set(d.c, d.r, d.ladder ? LADDER : AIR); wall[d.r * TW + d.c] = 1;
-      if (!d.ladder && d.r === floorRow - 2 && dWrap(d.c * T, shaftCol * T) / T % 7 === 3) set(d.c, d.r, TORCH);
-      digIdx++; digBusy = null; p.job = null; p.state = 'idle';
+      if (!d.ladder && d.r === D.floorRow - 2 && Math.round(dWrap(d.c * T, D.shaftCol * T) / T) % 7 === 3) set(d.c, d.r, TORCH);
+      D.idx++; c.digBusy = null; p.job = null; p.state = 'idle';
     }
     if (p.state === 'building') {
-      const hut = buildJob && buildJob.hut;
-      if (hut) { hut.progress = Math.min(1, hut.progress + dt / HUT_BUILD_S); if (hut.progress >= 1) { buildJob = null; p.state = 'idle'; } } else p.state = 'idle';
+      const hut = c.buildJob && c.buildJob.hut;
+      if (hut) { hut.progress = Math.min(1, hut.progress + dt / HUT_BUILD_S); if (hut.progress >= 1) { c.buildJob = null; p.state = 'idle'; } } else p.state = 'idle';
     }
+    if (p.state === 'visiting' && p.timer <= 0) { p.state = 'wander'; p.timer = 0; home(); }
   }
 
   function move(p, dt) {
     const wp = p.route[0];
     if (!wp) return false;
-    const sp = (p.child ? 0.8 : 1) * p.speed * dt;
+    const sp = (p.child ? 0.8 : isElder(p) ? 0.65 : 1) * p.speed * dt;
     if (wp.mode === 'surf') {
       const dx = dWrap(p.x, wp.x);
       if (Math.abs(dx) <= sp) { p.x = wp.x; p.route.shift(); } else { p.x = wrapX(p.x + Math.sign(dx) * sp); p.face = Math.sign(dx); }
       const col = Math.floor(p.x / T);
       p.y = groundY(col);
       traffic[col] += dt;
-      if (traffic[col] > 90 && at(col, surf[col]) === GRASS) set(col, surf[col], PATH);
+      if (traffic[col] > 400 && at(col, surf[col]) === GRASS) set(col, surf[col], PATH);
     } else {
       const dx = dWrap(p.x, wp.x), dy = wp.y - p.y, d = Math.hypot(dx, dy), s = Math.abs(dy) > Math.abs(dx) ? sp * 0.6 : sp;
       if (d <= s) { p.x = wp.x; p.y = wp.y; p.route.shift(); } else { p.x = wrapX(p.x + dx / d * s); p.y += dy / d * s; if (Math.abs(dx) > 0.1) p.face = Math.sign(dx); }
@@ -282,36 +316,107 @@
     return true;
   }
 
-  let lastBirth = nowS(), fireAcc = 0, fireLit = true;
+  // ---------- śmierć i groby ----------
+  function bury(p) {
+    const c = campOf(p);
+    people.splice(people.indexOf(p), 1);
+    if (c.digBusy === p) c.digBusy = null;
+    if (c.buildJob && c.buildJob.who === p) c.buildJob.who = null;
+    for (let k = 0; k < GRAVE_OFFSETS.length * 3; k++) {
+      const off = GRAVE_OFFSETS[(c.graves + k) % GRAVE_OFFSETS.length] - 12 * Math.floor((c.graves + k) / GRAVE_OFFSETS.length);
+      const col = wrapC(c.col + off), y = surf[col] - 1;
+      if (at(col, y) === AIR && SOLID.has(at(col, surf[col])) && !c.hutSites.includes(col) && !c.hutSites.includes(wrapC(col - 1))) { set(col, y, GRAVE); c.graves = c.graves + k + 1; return; }
+    }
+  }
+
+  // ---------- nowe osady ----------
+  function foundNewCamp(c, list) {
+    const now = nowS();
+    if (!c.settled || now - c.lastFound < FOUND_EVERY_S) return;
+    if (c.huts.filter((u) => u.progress >= 1).length < c.hutSites.length || list.length < beds(c) - 1) return;
+    // miejsce: łąka lub las, z dala od innych osad, płaski teren nad poziomem morza
+    let best = null, bestS = -1;
+    for (let k = 0; k < 200; k++) {
+      const col = wrapC(c.col + (rnd() < 0.5 ? -1 : 1) * rint(90, 240));
+      const b = biomeOf[col];
+      if (b !== B.LAKA && b !== B.LAS) continue;
+      if (camps.some((o) => Math.abs(dWrap(o.col * T, col * T)) < 80 * T)) continue;
+      let flat = 0; for (let d = -10; d <= 28; d++) flat += Math.abs(surf[wrapC(col + d)] - surf[col]);
+      if (surf[col] >= SEA - 1) continue;
+      const score = 100 - flat - Math.abs(dWrap(c.col * T, col * T)) / T * 0.1;
+      if (score > bestS) { bestS = score; best = col; }
+    }
+    if (best == null) { c.lastFound = now; return; }
+    const nc = makeCamp(best, false);
+    const adults = list.filter((p) => !p.child && !isElder(p));
+    const n = Math.min(adults.length - 3, rint(4, 6));
+    if (n < 3) { camps.pop(); c.lastFound = now; return; }
+    for (let i = 0; i < n; i++) {
+      const p = adults.splice(rint(0, adults.length - 1), 1)[0];
+      if (c.digBusy === p) c.digBusy = null;
+      if (c.buildJob && c.buildJob.who === p) c.buildJob.who = null;
+      p.home = nc.id; p.state = 'migrate'; p.carry = i % 2 ? 'wood' : 'food'; routeTo(p, nc.col * T + rint(-6, 6), 0, false);
+    }
+    const kid = list.find((p) => p.child);
+    if (kid) { kid.home = nc.id; kid.state = 'migrate'; routeTo(kid, nc.col * T, 0, false); }
+    c.lastFound = now;
+  }
+
+  let seedAcc = 0, pathAcc = 0;
   function simulate(dt) {
     const h = H0, night = h >= 21 || h < 5.5, evening = h >= 19 && h < 21, now = nowS();
-    for (const p of people) {
-      if (p.child) { p.grow -= dt; if (p.grow <= 0) p.child = false; }
-      if (night || evening) {
+    for (const p of people.slice()) {
+      if (p.child && ageOf(p) >= CHILD_GROW_S) p.child = false;
+      if (ageOf(p) >= p.life) { bury(p); continue; }
+      const c = campOf(p);
+      if ((night || evening) && p.state !== 'migrate') {
         if (!['home', 'rest'].includes(p.state)) {
-          if (digBusy === p) digBusy = null;
-          if (buildJob && buildJob.who === p) buildJob.who = null;
-          p.state = 'home'; p.carry = null; routeTo(p, camp.col * T + 2 + Math.round(Math.cos(p.sitAng) * 14), 0, false);
+          if (c.digBusy === p) c.digBusy = null;
+          if (c.buildJob && c.buildJob.who === p) c.buildJob.who = null;
+          p.state = 'home'; p.carry = null; routeTo(p, c.col * T + 2 + Math.round(Math.cos(p.sitAng) * 14), 0, false);
         }
       } else if (p.state === 'rest' || p.state === 'home') p.state = 'idle';
       if (!move(p, dt)) {
-        if (['chop', 'gather', 'dig', 'build', 'carry', 'home'].includes(p.state) || ((p.state === 'wander' || p.state === 'play') && p.timer <= 0)) arrive(p);
+        if (['chop', 'gather', 'dig', 'build', 'carry', 'home', 'migrate', 'visit'].includes(p.state) || ((p.state === 'wander' || p.state === 'play') && p.timer <= 0)) arrive(p);
         else if (p.state === 'idle') pickJob(p);
         workTick(p, dt);
       }
     }
     for (const t of trees) if (t.felled && now > t.regrowAt) {
       // las odrasta w pobliżu wyciętego drzewa
-      let c = wrapC(t.col + rint(-6, 6)), k = 0; while (!okTree(c) && k++ < 60) c = wrapC(t.col + rint(-12, 12));
-      trees.splice(trees.indexOf(t), 1); if (okTree(c)) plantTree(c); break;
+      let col = wrapC(t.col + rint(-6, 6)), k = 0; while (!okTree(col) && k++ < 60) col = wrapC(t.col + rint(-12, 12));
+      trees.splice(trees.indexOf(t), 1); if (okTree(col)) plantTree(col); break;
     }
     for (const b of bushes) if (b.berries <= 0 && now - b.empty > BERRY_REGROW_S) b.berries = 3;
-    const cap = 7 + huts.filter((u) => u.progress >= 1).length * 3;
-    if (people.length < cap && stock.food >= 10 && now - lastBirth > BIRTH_EVERY_S) { stock.food -= 6; lastBirth = now; newPerson(camp.col * T + rint(-6, 6), true); }
-    // jedzenie i opał
-    for (const p of people) { p.ate += dt; if (p.ate >= EAT_EVERY_S) { p.ate = 0; if (stock.food > 0) stock.food--; } }
-    if (night || evening) { fireAcc += dt; if (fireAcc >= FIRE_WOOD_S) { fireAcc = 0; if (stock.wood > 0) stock.wood--; } }
-    fireLit = stock.wood > 0 || !(night || evening);
+    // ścieżki, po których nikt nie chodzi, zarastają trawą
+    pathAcc += dt;
+    if (pathAcc > 60) {
+      for (let col = 0; col < TW; col++) {
+        traffic[col] = Math.max(0, traffic[col] - pathAcc * 0.01);
+        if (traffic[col] < 150 && at(col, surf[col]) === PATH && rnd() < 0.05) set(col, surf[col], GRASS);
+      }
+      pathAcc = 0;
+    }
+    // las sam się odnawia: gdy drzew jest mniej niż na początku, co jakiś czas wyrasta nowe w lesie lub na łące
+    seedAcc += dt;
+    if (seedAcc > 900) {
+      seedAcc = 0;
+      if (trees.filter((t) => !t.felled).length < TREES0) {
+        for (let k = 0; k < 40; k++) { const col = rint(0, TW - 1), b = biomeOf[col]; if ((b === B.LAS || (b === B.LAKA && rnd() < 0.3) || b === B.GORY) && okTree(col)) { plantTree(col); break; } }
+      }
+    }
+    for (const c of camps) {
+      const list = residents(c);
+      if (c.settled && list.length < beds(c) && c.stock.food >= 10 && now - c.lastBirth > BIRTH_EVERY_S && list.some((p) => !p.child && !isElder(p))) {
+        c.stock.food -= 6; c.lastBirth = now; newPerson(c.col * T + rint(-6, 6), true, c.id);
+      }
+      for (const p of list) { p.ate += dt; if (p.ate >= EAT_EVERY_S) { p.ate = 0; if (c.stock.food > 0) c.stock.food--; } }
+      if (c.settled && (night || evening)) { c.fireAcc += dt; if (c.fireAcc >= FIRE_WOOD_S) { c.fireAcc = 0; if (c.stock.wood > 0) c.stock.wood--; } }
+      c.fireLit = c.settled && !c.abandoned && (c.stock.wood > 0 || !(night || evening));
+      // opuszczona osada: chaty niszczeją w ruiny
+      if (!list.length && c.settled) { c.empty += dt; if (c.empty > 86400 && !c.abandoned) { c.abandoned = true; for (const u of c.huts) u.ruin = true; } } else c.empty = 0;
+      foundNewCamp(c, list);
+    }
   }
 
   // ---------- zapis świata ----------
@@ -320,29 +425,43 @@
   function saveWorld() {
     if (TEST) return;
     const data = {
-      v: 1, seed: SEED, savedAt: simNow, digIdx, stock, lastBirth, fireAcc,
+      v: 2, seed: SEED, savedAt: simNow,
       tile: b64.enc(tile), wall: b64.enc(wall), traffic: Array.from(traffic, (v) => Math.round(v)),
       trees: trees.map((t) => ({ col: t.col, base: t.base, h: t.h, r: t.r, hp: t.hp, top: t.top, pine: t.pine, felled: !!t.felled, regrowAt: t.regrowAt || 0 })),
-      bushes, huts, buildJob: buildJob ? { col: buildJob.col } : null,
-      people: people.map((p) => ({ x: p.x, skin: p.skin, cloth: p.cloth, hair: p.hair, child: p.child, grow: p.grow, ate: p.ate, sitAng: p.sitAng, speed: p.speed })),
+      bushes,
+      camps: camps.map((c) => ({ ...c, buildJob: c.buildJob ? { col: c.buildJob.col } : null, digBusy: null })),
+      people: people.map((p) => ({ x: p.x, skin: p.skin, cloth: p.cloth, hair: p.hair, child: p.child, ate: p.ate, sitAng: p.sitAng, speed: p.speed, home: p.home, born: p.born, life: p.life, migrating: p.state === 'migrate' })),
     };
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(data)); } catch (e) { console.error('zapis', e); }
   }
   function loadWorld() {
     if (TEST) return null;
     let d; try { d = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null'); } catch { d = null; }
-    if (!d || d.v !== 1 || d.seed !== SEED) return null;
-    const off = Q.has('nieobecnosc') ? Number(Q.get('nieobecnosc')) * 3600 : 0; // test: przesunięcie wszystkich czasów
-    d.lastBirth -= off; for (const t of d.trees) if (t.regrowAt) t.regrowAt -= off; for (const b of d.bushes) if (b.empty) b.empty -= off;
+    if (!d || (d.v !== 1 && d.v !== 2) || d.seed !== SEED) return null;
+    const off = Q.has('nieobecnosc') ? Number(Q.get('nieobecnosc')) * 3600 : 0; // test: udawana nieobecność (godziny)
     tile.set(b64.dec(d.tile)); wall.set(b64.dec(d.wall)); d.traffic.forEach((v, i) => { traffic[i] = v; });
-    trees.length = 0; trees.push(...d.trees);
-    bushes.length = 0; bushes.push(...d.bushes);
-    huts.length = 0; huts.push(...d.huts);
-    buildJob = d.buildJob ? { col: d.buildJob.col, hut: huts.find((u) => u.col === d.buildJob.col) } : null;
-    digIdx = d.digIdx; Object.assign(stock, d.stock); lastBirth = d.lastBirth; fireAcc = d.fireAcc || 0;
-    people.length = 0;
-    for (const q of d.people) { newPerson(q.x, q.child); Object.assign(people[people.length - 1], q, { y: groundY(Math.floor(q.x / T)) }); }
-    return d.savedAt - (Q.has('nieobecnosc') ? Number(Q.get('nieobecnosc')) * 3600000 : 0); // test: udawana nieobecność w godzinach
+    trees.length = 0; trees.push(...d.trees.map((t) => ({ ...t, regrowAt: t.regrowAt ? t.regrowAt - off : 0 })));
+    bushes.length = 0; bushes.push(...d.bushes.map((b) => ({ ...b, empty: b.empty ? b.empty - off : b.empty })));
+    camps.length = 0; people.length = 0;
+    if (d.v === 1) { // zapis z etapu 2: jedna osada, wiek mieszkańców losowany
+      const c = makeCamp(camp.col, true);
+      c.stock = d.stock; c.huts = d.huts; c.dig.idx = d.digIdx; c.lastBirth = d.lastBirth - off; c.fireAcc = d.fireAcc || 0; c.lastFound = d.savedAt / 1000 - off;
+      c.buildJob = d.buildJob ? { col: d.buildJob.col, hut: c.huts.find((u) => u.col === d.buildJob.col) } : null;
+      for (const q of d.people) { const p = newPerson(q.x, q.child, 0, q.child ? rnd() * CHILD_GROW_S : CHILD_GROW_S + rnd() * 12 * 86400); Object.assign(p, { skin: q.skin, cloth: q.cloth, hair: q.hair, sitAng: q.sitAng, speed: q.speed, ate: q.ate || 0 }); }
+    } else {
+      for (const q of d.camps) {
+        const c = { ...q, lastBirth: q.lastBirth - off, founded: q.founded - off, lastFound: q.lastFound - off, digBusy: null };
+        c.buildJob = q.buildJob ? { col: q.buildJob.col, hut: c.huts.find((u) => u.col === q.buildJob.col) } : null;
+        camps.push(c);
+      }
+      for (const q of d.people) {
+        const p = newPerson(q.x, q.child, q.home);
+        Object.assign(p, q, { y: groundY(Math.floor(q.x / T)), born: q.born - off });
+        delete p.migrating;
+        if (q.migrating) p.state = 'idle';
+      }
+    }
+    return d.savedAt - off * 1000;
   }
 
   // ---------- grafika kafelków (cały świat w jednym buforze) ----------
@@ -384,6 +503,12 @@
       }
       if (v === BUSH && Math.hypot(px - 1.5, py - 2) < 2.3) c = hv < 0.25 ? [196, 48, 70] : hv < 0.5 ? [52, 120, 48] : [66, 138, 56];
       if (v === TORCH) { if (px === 1 && py >= 1) c = [110, 76, 40]; if (px === 1 && py === 0) c = [255, 200, 90]; }
+      if (v === GRAVE) { // kamień nagrobny z kopczykiem ziemi
+        if ((px === 1 || px === 2) && py >= 0 && py <= 2) c = hv < 0.5 ? [150, 150, 156] : [128, 128, 136];
+        if (py === 3) c = [104, 72, 46];
+        if (py === 0 && (px === 1 || px === 2) && hash(tx, 77) < 0.5) c = [170, 170, 176];
+        if (py === 2 && px === 0 && hash(tx, 31) < 0.4) c = [220, 200, 90]; // kwiatek
+      }
       if (c) { out[o] = c[0]; out[o + 1] = c[1]; out[o + 2] = c[2]; out[o + 3] = 255; } else { out[o + 3] = 0; }
     }
   }
@@ -481,6 +606,11 @@
   function drawHut(u, camX, camY, night) {
     const x0 = sxOf(u.col * T - 6, camX), y0 = groundY(u.col) - camY;
     if (x0 < -20 || x0 > VW + 20) return;
+    if (u.ruin) { // opuszczona chata: resztki ścian i belek
+      for (let y = 0; y < 4; y++) { ctx.fillStyle = y % 2 ? '#5a4a3a' : '#6a5440'; ctx.fillRect(x0 + (y % 2), y0 - 1 - y, 16 - y * 3 - (y % 2), 1); }
+      ctx.fillStyle = '#4a3a2a'; ctx.fillRect(x0 + 2, y0 - 7, 1, 6); ctx.fillRect(x0 + 13, y0 - 5, 1, 4);
+      return;
+    }
     const h = Math.round(13 * u.progress);
     for (let y = 0; y < h; y++) {
       const yy = y0 - 1 - y;
@@ -492,8 +622,9 @@
     }
     if (u.progress < 1) { ctx.fillStyle = '#6a4a2a'; ctx.fillRect(x0 - 1, y0 - 14, 1, 14); ctx.fillRect(x0 + 16, y0 - 14, 1, 14); }
   }
-  function drawFire(camX, camY, t, night) {
-    const x = sxOf(camp.col * T + 2, camX), y = groundY(camp.col) - camY;
+  function drawFire(c, camX, camY, t, night) {
+    const x = sxOf(c.col * T + 2, camX), y = groundY(c.col) - camY;
+    if (x < -20 || x > VW + 20) return;
     ctx.fillStyle = '#5a3a22'; ctx.fillRect(x - 4, y - 1, 9, 1); ctx.fillStyle = '#7a5030'; ctx.fillRect(x - 3, y - 2, 7, 1);
     const f = Math.floor(t * 8) % 3, hg = night ? 6 : 4, fl = [[0, 1, 2, 1, 0], [1, 2, 1, 2, 0], [0, 2, 2, 1, 1]][f];
     for (let i = 0; i < 5; i++) for (let k = 0; k < fl[i] + hg - 3; k++) { ctx.fillStyle = k < 1 ? '#fff0a0' : k < 3 ? '#ffb040' : '#e05a20'; ctx.fillRect(x - 2 + i, y - 3 - k, 1, 1); }
@@ -512,7 +643,9 @@
     if (walking) { ctx.fillRect(x - 1 + (f ? 0 : -1), y - 2, 1, 2); ctx.fillRect(x + 1 + (f ? 1 : 0), y - 2, 1, 2); } else { ctx.fillRect(x - 1, y - 2, 1, 2); ctx.fillRect(x + 1, y - 2, 1, 2); }
     ctx.fillStyle = p.cloth; ctx.fillRect(x - 1, y - H + 2, 3, H - 4);
     ctx.fillStyle = p.skin; ctx.fillRect(x - 1, y - H, 3, 2);
-    ctx.fillStyle = p.hair; ctx.fillRect(x - 1, y - H, 3, 1);
+    const old = isElder(p);
+    ctx.fillStyle = old ? '#c8c8c8' : p.hair; ctx.fillRect(x - 1, y - H, 3, 1);
+    if (old && !p.carry) { ctx.fillStyle = '#7a5a3a'; ctx.fillRect(x + p.face * 2, y - 4, 1, 4); }
     const act = ['chopping', 'digging', 'building', 'picking'].includes(p.state), swing = act && Math.floor(t * 4) % 2;
     ctx.fillStyle = p.skin; ctx.fillRect(x + p.face * 2, y - H + 3 - (swing ? 1 : 0), 1, 1);
     if (p.state === 'chopping' || p.state === 'digging' || p.state === 'building') { ctx.fillStyle = '#9a9aa2'; ctx.fillRect(x + p.face * (swing ? 3 : 2), y - H + (swing ? 0 : 2), 1, 2); }
@@ -533,8 +666,7 @@
     }
     const src = (c, y, l) => { const i = y * TW + wrapC(c); if (y >= 0 && y < TH && l > light[i]) { light[i] = l; q.push(i); } };
     for (let i = 0; i < tile.length; i++) if (tile[i] === TORCH) src(i % TW, (i / TW) | 0, 1);
-    if (fireLit) src(camp.col, surf[camp.col] - 1, 1);
-    for (const u of huts) if (u.progress >= 1) src(u.col + 1, surf[u.col] - 2, 0.6);
+    for (const c of camps) { if (c.fireLit) src(c.col, surf[c.col] - 1, 1); for (const u of c.huts) if (u.progress >= 1 && !u.ruin) src(u.col + 1, surf[u.col] - 2, 0.6); }
     while (q.length) {
       const i = q.pop(), x = i % TW, y = (i / TW) | 0, nl = light[i] - (SOLID.has(tile[i]) ? 0.22 : 0.075);
       if (nl <= 0.02) continue;
@@ -644,15 +776,18 @@
   }
   setInterval(() => { if (renderPaused || performance.now() - lastDraw > 800) step(performance.now()); }, 250);
   // kamera tapety: zwykle nad obozem, czasem powoli płynie do kogoś, kto pracuje dalej
-  let autoTarget = null, autoUntil = 0;
+  let autoTarget = null, autoCamp = null, autoUntil = 0;
   function autoCamera(dt) {
     const now = performance.now() / 1000;
     if (now > autoUntil) {
-      const busy = people.filter((p) => ['chopping', 'picking', 'digging', 'building'].includes(p.state) && Math.abs(dWrap(camp.col * T, p.x)) > VW * 0.3);
-      autoTarget = busy.length && Math.random() < 0.5 ? busy[Math.floor(Math.random() * busy.length)] : null;
+      const busy = people.filter((p) => ['chopping', 'picking', 'digging', 'building', 'migrate'].includes(p.state));
+      const live = camps.filter((c) => c.settled && !c.abandoned);
+      const r = Math.random();
+      autoTarget = busy.length && r < 0.4 ? busy[Math.floor(Math.random() * busy.length)] : null;
+      autoCamp = !autoTarget && live.length > 1 && r < 0.7 ? live[Math.floor(Math.random() * live.length)] : camps[0];
       autoUntil = now + (autoTarget ? 90 : 180);
     }
-    const want = (autoTarget ? autoTarget.x : camp.col * T) - VW * (autoTarget ? 0.5 : 0.55);
+    const want = (autoTarget ? autoTarget.x : (autoCamp || camps[0]).col * T) - VW * (autoTarget ? 0.5 : 0.55);
     const d = dWrap(camX, wrapX(want));
     camX = wrapX(camX + d * Math.min(1, dt * 0.15));
   }
@@ -680,8 +815,7 @@
     blitWrapped(tileCv, WPX, 1, camX, camY);
     drawWater(camX, camY, t);
     const campNight = H0 >= 19.5 || H0 < 6;
-    for (const u of huts) drawHut(u, camX, camY, campNight);
-    if (fireLit) drawFire(camX, camY, t, campNight);
+    for (const c of camps) { for (const u of c.huts) drawHut(u, camX, camY, campNight); if (c.fireLit) drawFire(c, camX, camY, t, campNight); }
     for (const p of people) drawPerson(p, camX, camY, t);
     lightTimer -= dt;
     if (lightTimer <= 0) { computeLight(); lightTimer = 0.5; }
@@ -694,8 +828,9 @@
     }
     // poświata ogniska
     const sunCamp = sunAt(H0);
-    if (sunCamp < 0.9 && fireLit) {
-      const fx = sxOf(camp.col * T + 2, camX), fy = groundY(camp.col) - 3 - camY;
+    if (sunCamp < 0.9) for (const c of camps) {
+      if (!c.fireLit) continue;
+      const fx = sxOf(c.col * T + 2, camX), fy = groundY(c.col) - 3 - camY;
       if (fx > -40 && fx < VW + 40) {
         ctx.globalCompositeOperation = 'lighter';
         const k = (1 - sunCamp) * (0.85 + 0.15 * Math.sin(t * 9) * Math.sin(t * 5.1)), g = ctx.createRadialGradient(fx, fy, 0, fx, fy, 34);
@@ -707,10 +842,10 @@
     planetTimer -= dt;
     if (showPlanet && planetTimer <= 0) { drawPlanet(camX); planetTimer = 0.25; }
     const hh = Math.floor(H0), mm = Math.floor((H0 - hh) * 60);
-    if (IS_WALL) { const el = document.getElementById('cap'); el.textContent = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} · mieszkańców: ${people.length}`; return; }
-    document.getElementById('hud').innerHTML = `Terrarium <span>(makieta)</span> · w obozie ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} · mieszkańców: <span>${people.length}</span> · chat: <span>${huts.filter((u) => u.progress >= 1).length}</span> · drewno: <span>${stock.wood}</span> · jedzenie: <span>${stock.food}</span><br><small>← → lub przeciąganie: przesuwanie · Spacja: obóz · P: planetka</small>`;
+    if (IS_WALL) { const el = document.getElementById('cap'); const nc = camps.filter((c) => c.settled && !c.abandoned).length; el.textContent = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} · mieszkańców: ${people.length}${nc > 1 ? ' · osad: ' + nc : ''}`; return; }
+    document.getElementById('hud').innerHTML = `Terrarium <span>(makieta)</span> · w obozie ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} · mieszkańców: <span>${people.length}</span> (starszych: ${people.filter(isElder).length}, dzieci: ${people.filter((p) => p.child).length}) · osad: <span>${camps.filter((c) => c.settled && !c.abandoned).length}</span> · chat: <span>${camps.reduce((n, c) => n + c.huts.filter((u) => u.progress >= 1 && !u.ruin).length, 0)}</span> · grobów: <span>${camps.reduce((n, c) => n + c.graves, 0)}</span><br><small>← → lub przeciąganie: przesuwanie · Spacja: obóz · P: planetka</small>`;
   }
   document.querySelectorAll('#wbtn button').forEach((b) => b.addEventListener('click', () => window.terra && window.terra.widgetAction(b.dataset.a)));
   requestAnimationFrame(frame);
-  window.__ter = { save: saveWorld, people, stock, huts, setCam: (c) => { camX = wrapX(c * T - VW / 2); } };
+  window.__ter = { save: saveWorld, people, camps, setCam: (c) => { camX = wrapX(c * T - VW / 2); } };
 })();

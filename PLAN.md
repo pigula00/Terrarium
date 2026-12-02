@@ -27,7 +27,7 @@ Zasady:
   - praca tylko gdy czegoś brakuje (jedzenie, opał, drewno na chatę), resztę czasu odpoczynek
   - zapis co 30 s w `%APPDATA%\terrarium`, nadrabianie do 3 dób nieobecności
 - [x] 3. Tapeta i widżet w aplikacji: ikona w zasobniku, tapeta pod ikonami, widżet na pulpicie / na wierzchu, okno; wstrzymanie rysowania, gdy pulpit jest zasłonięty
-- [ ] 4. Upływ pokoleń: dzieci, starość, groby, nowe osady, spotkania plemion
+- [x] 4. Upływ pokoleń: życie 18–30 dni, siwi starsi z laską, groby przy osadzie, nowe osady (wędrówka grupy), odwiedziny, ruiny opuszczonych osad, odnawianie lasu i zarastanie ścieżek
 - [ ] 5. Rzadkie wielkie chwile z podpisem i powolny rozwój (narzędzia, uprawy, wioska)
 
 ## Jak wznowić pracę
