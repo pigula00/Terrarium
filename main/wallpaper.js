@@ -101,4 +101,9 @@ function roundShape(win, pw, ph, frac = 1) {
   } catch (e) { return false; }
 }
 
-module.exports = { attach, stillAttached, foregroundIsFullscreen, roundShape };
+// Kliknięcia w tapetę: okno leży pod ikonami, więc mysz czytamy bezpośrednio z systemu
+const mouseDown = () => { try { return (w.api.GetAsyncKeyState(0x01) & 0x8000) !== 0; } catch { return false; } };
+const cursor = () => { const p = {}; try { w.api.GetCursorPos(p); } catch { } return p; };
+const desktopInFront = () => { try { const fg = w.api.GetForegroundWindow(); return !!fg && (w.className(fg) === 'Progman' || w.className(fg) === 'WorkerW'); } catch { return false; } };
+
+module.exports = { attach, stillAttached, foregroundIsFullscreen, roundShape, mouseDown, cursor, desktopInFront };

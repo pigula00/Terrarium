@@ -7,6 +7,7 @@ const HWND = koffi.pointer('HWND', koffi.opaque());
 
 const EnumProc = koffi.proto('bool __stdcall EnumWindowsProc(HWND hwnd, intptr_t lParam)');
 const RECT = koffi.struct('RECT', { left: 'long', top: 'long', right: 'long', bottom: 'long' });
+const POINT = koffi.struct('POINT', { x: 'long', y: 'long' });
 
 const api = {
   FindWindowW: user32.func('HWND __stdcall FindWindowW(str16 cls, str16 name)'),
@@ -26,6 +27,8 @@ const api = {
   IsWindowVisible: user32.func('bool __stdcall IsWindowVisible(HWND hwnd)'),
   GetWindow: user32.func('HWND __stdcall GetWindow(HWND hwnd, uint32_t cmd)'),
   ShowWindow: user32.func('bool __stdcall ShowWindow(HWND hwnd, int cmd)'),
+  GetAsyncKeyState: user32.func('int16_t __stdcall GetAsyncKeyState(int vKey)'),
+  GetCursorPos: user32.func('bool __stdcall GetCursorPos(_Out_ POINT *pt)'),
   IsZoomed: user32.func('bool __stdcall IsZoomed(HWND hwnd)'),
   SetWindowRgn: user32.func('int __stdcall SetWindowRgn(HWND hwnd, void *rgn, bool redraw)'),
   CreateEllipticRgn: gdi32.func('void * __stdcall CreateEllipticRgn(int x1, int y1, int x2, int y2)'),

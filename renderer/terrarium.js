@@ -361,9 +361,10 @@
     }
     return null;
   }
+  const CAMP_NAMES = ['Dębowo', 'Zalesie', 'Brzozówka', 'Kamionka', 'Wierzbno', 'Olszyny', 'Lipowo', 'Jaworze', 'Grabina', 'Sosnówka', 'Modrzew', 'Jarzębina'];
   function makeCamp(col, settled) {
     const c = {
-      id: camps.length ? Math.max(...camps.map((x) => x.id)) + 1 : 0, col, settled, founded: nowS(),
+      id: camps.length ? Math.max(...camps.map((x) => x.id)) + 1 : 0, col, settled, founded: nowS(), name: CAMP_NAMES.filter((n) => !camps.some((k) => k.name === n))[rint(0, 3)] || 'Osada',
       stock: { wood: 0, food: settled ? 4 : 6, stone: 0, ore: 0, metal: 0 }, snowman: null, metalMade: 0, huts: [], hutSites: HUT_OFFSETS.map((d) => wrapC(col + d)), buildJob: null,
       lastBirth: nowS(), fireAcc: 0, fireLit: settled, lastFound: nowS(), dig: makeDig(col), digBusy: null, graves: 0, empty: 0, abandoned: false,
       fields: [], totem: null, shore: findShore(col), boat: null,
@@ -485,7 +486,7 @@
   let nextId = 1, bornCount = 0;
   // kolejka zapisów do bazy (wysyłana do procesu głównego)
   const dbq = [];
-  const rec = (kind, data) => { if (dbq.length < 5000) dbq.push({ kind, t: Math.round(nowS()), ...data }); };
+  const rec = (kind, data) => { if (dbq.length < 200000) dbq.push({ kind, t: Math.round(nowS()), ...data }); };
   const fullName = (p) => p.name + ' ' + p.surname;
   const profName = (p) => (p.child ? (p.sex === 'K' ? 'dziewczynka' : 'chłopiec') : p.prof ? PROF[p.prof][p.sex === 'K' ? 1 : 0] : 'bez zajęcia');
   const newPerson = (x, child, home, ageS = 0) => {
@@ -524,6 +525,8 @@
     p.father = father.id; p.mother = mother.id; p.fatherName = fullName(father); p.motherName = fullName(mother);
     p.surname = p.sex === 'K' ? femSur(mascSur(father.surname)) : mascSur(father.surname);
     p.gen = Math.max(father.gen, mother.gen) + 1; p.origin = 'urodzony';
+    const sib = new Set(people.filter((q) => q !== p && (q.mother === mother.id || q.father === father.id)).map((q) => q.name));
+    for (let k = 0; k < 10 && sib.has(p.name); k++) p.name = p.sex === 'M' ? NAMES_M[rint(0, NAMES_M.length - 1)] : NAMES_F[rint(0, NAMES_F.length - 1)];   // rodzeństwo ma różne imiona
     p.skin = rnd() < 0.5 ? father.skin : mother.skin; p.hair = rnd() < 0.5 ? father.hair : mother.hair;
     mother.kids.push(p.id); father.kids.push(p.id); mother.lastKid = nowS();
     bornCount++; recPerson(p);
@@ -1508,12 +1511,14 @@
   }
 
   // ---------- kamera i sterowanie ----------
-  let camX = wrapX((Q.has('kamera') ? Number(Q.get('kamera')) : camp.col) * T - VW / 2), camTarget = null;
+  let camX = wrapX((Q.has('kamera') ? Number(Q.get('kamera')) : camp.col) * T - VW / 2), camTarget = null, camY = 0;
   const keys = new Set();
   addEventListener('keydown', (e) => { keys.add(e.key); if (e.key === ' ') camTarget = camp.col * T - VW / 2; if (e.key === 'p' || e.key === 'P') { showPlanet = !showPlanet; pcv.style.display = showPlanet ? '' : 'none'; } });
   addEventListener('keyup', (e) => keys.delete(e.key));
   let drag = null;
-  cv.addEventListener('mousedown', (e) => { drag = e.clientX; });
+  let downXY = null;
+  cv.addEventListener('mousedown', (e) => { drag = e.clientX; downXY = [e.clientX, e.clientY]; });
+  cv.addEventListener('click', (e) => { if (downXY && Math.abs(e.clientX - downXY[0]) + Math.abs(e.clientY - downXY[1]) < 6) clickAt(e.clientX, e.clientY); });
   addEventListener('mouseup', () => { drag = null; });
   addEventListener('mousemove', (e) => { if (drag != null) { camX = wrapX(camX - (e.clientX - drag) / SCALE); drag = e.clientX; camTarget = null; } });
   if (!showPlanet && !IS_WIDGET) pcv.style.display = 'none';
@@ -1577,6 +1582,110 @@
   }
   paintAll(); computeLight();
   setInterval(saveWorld, 30000);
+  // kronika w bazie: numer świata i wysyłanie paczek zdarzeń
+  let worldId = null;
+  const flushDb = () => { if (worldId && dbq.length && window.terra && window.terra.dbSend) window.terra.dbSend(worldId, dbq.splice(0, 20000)); };
+  if (window.terra && window.terra.dbWorld) window.terra.dbWorld(SEED, null).then((id) => {
+    worldId = id;
+    for (const p of people) recPerson(p);   // na wypadek zdarzeń, które nie zdążyły trafić do bazy
+    flushDb();
+  }).catch(() => {});
+  let statDay = -1;
+  setInterval(() => {
+    const d = Math.floor((nowS() - (worldBorn || nowS())) / 86400);
+    if (d !== statDay) { statDay = d; rec('world', { peak: people.length, born: bornCount, days: d }); }
+    flushDb();
+  }, 5000);
+  addEventListener('beforeunload', flushDb);
+
+  // ---------- karta mieszkańca (kliknięcie w postać) ----------
+  const cardEl = document.getElementById('card');
+  let sel = null, selDead = null, cardOpen = false, cardMore = false, cardUntil = 0, lifeData = null;
+  const STATE_TXT = { chopping: 'rąbie drzewo', chop: 'idzie po drewno', digging: 'kopie', dig: 'schodzi do kopalni', building: 'buduje', build: 'idzie na budowę', picking: 'zbiera jagody', gather: 'idzie po jagody', sowing: 'sieje zboże', sow: 'idzie w pole', harvesting: 'zbiera plony', harvest: 'idzie na żniwa', fishing: 'łowi ryby', fish: 'idzie do łodzi', smelting: 'wytapia metal', smelt: 'idzie do kuźni', rest: 'odpoczywa przy ognisku', home: 'wraca do domu', play: 'bawi się', migrate: 'wędruje', visit: 'idzie w odwiedziny', visiting: 'jest w odwiedzinach', carry: 'niesie zapasy do osady', wander: 'spaceruje', idle: 'zastanawia się, co robić' };
+  const CARRY_TXT = { wood: 'drewno', food: 'jedzenie', stone: 'kamień', ore: 'rudę', metal: 'metal' };
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+  const dayOf = (t) => Math.floor((t - (worldBorn || 0)) / 86400) + 1;
+  const yearsTxt = (n) => n + ' ' + (n === 1 ? 'rok' : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? 'lata' : 'lat');
+  const kin = (r) => (r ? esc(r.name + ' ' + r.surname) + (r.died != null || (!personById(r.id) && r.died !== undefined) ? ' †' : '') : '–');
+  function stateText(p) {
+    if (p.child && p.state === 'rest') return 'śpi przy ognisku';
+    let s = STATE_TXT[p.state] || p.state;
+    if (p.state === 'rest' && (solar(H0) >= 22 || solar(H0) < 5.5)) s = 'śpi';
+    if (p.carry && p.state === 'carry') s = 'niesie ' + (CARRY_TXT[p.carry] || p.carry) + ' do osady';
+    return s;
+  }
+  function renderCard() {
+    const p = sel; if (!p) return;
+    const K = p.sex === 'K', dead = !!selDead, c = campById(p.home);
+    const partner = personById(p.partner);
+    const rel = partner ? (K ? 'mąż: ' : 'żona: ') + esc(fullName(partner)) : p.widowed ? (K ? 'wdowa po ' : 'wdowiec po ') + esc(p.partnerName || '') : p.child ? '' : K ? 'samotna' : 'samotny';
+    const prof = p.child ? profName(p) : isElder(p) ? (K ? 'starsza' : 'starszy') + (p.prof ? ', dawniej ' + PROF[p.prof][K ? 1 : 0] : '') : profName(p);
+    let h = `<div class="nm">${esc(fullName(p))}${p.maiden && p.maiden !== p.surname ? ` <i>z d. ${esc(p.maiden)}</i>` : ''}</div>`;
+    h += `<div>${yearsTxt(yearsOf(p))} · ${esc(prof)} · ${esc(c.name || 'osada')}</div>`;
+    if (rel) h += `<div>${rel}</div>`;
+    h += `<div class="st">${dead ? (K ? 'zmarła' : 'zmarł') + ' (' + esc(selDead) + ')' : esc(stateText(p))} · ${esc(TRAITS[p.trait][K ? 1 : 0])}</div>`;
+    if (cardMore) {
+      const L = lifeData;
+      const born = (dayOf(p.born) < 1 ? 'przed powstaniem świata' : `dzień ${dayOf(p.born)}`) + (L ? ', świat nr ' + L.worldNo : '');
+      const orig = p.origin === 'założyciel' ? (K ? 'założycielka świata' : 'założyciel świata') : p.origin === 'przybysz' ? (K ? 'przybyła z dalekich stron' : 'przybył z dalekich stron') : 'pokolenie ' + p.gen;
+      h += `<div class="more"><div>${K ? 'Urodzona' : 'Urodzony'}: ${born} · ${esc(orig)}</div>`;
+      if (p.father != null || p.mother != null) h += `<div>Rodzice: ${L ? kin(L.fatherP) + ' i ' + kin(L.motherP) : esc(p.fatherName) + ' i ' + esc(p.motherName)}</div>`;
+      if (L && L.siblings.length) h += `<div>Rodzeństwo: ${L.siblings.map(kin).join(', ')}</div>`;
+      const kids = L ? L.kids : p.kids.map((id) => personById(id)).filter(Boolean);
+      if (kids.length) h += `<div>Dzieci (${kids.length}): ${kids.map((k) => (L ? kin(k) : esc(k.name))).join(', ')}</div>`;
+      if (p.profs.length) h += `<div>Zajęcia: ${p.profs.map(([k, t]) => esc(PROF[k][K ? 1 : 0]) + ' (dz. ' + dayOf(t) + ')').join(' → ')}</div>`;
+      const st = p.stat || {}, parts = [];
+      if (st.wood) parts.push(st.wood + ' drewna'); if (st.food) parts.push(st.food + ' jedzenia'); if (st.stone) parts.push(st.stone + ' kamienia'); if (st.ore) parts.push(st.ore + ' rudy'); if (st.metal) parts.push('wytopiony metal: ' + st.metal);
+      if (parts.length || st.built) h += `<div>Dorobek: ${parts.length ? (K ? 'przyniosła ' : 'przyniósł ') + parts.join(', ') : ''}${st.built ? (parts.length ? '; ' : '') + (K ? 'ukończyła ' : 'ukończył ') + st.built + ' budow' + (st.built === 1 ? 'ę' : 'y') : ''}</div>`;
+      h += `<div class="dim">Przewidywany wiek: ${yearsTxt(Math.floor(p.life / 86400 * YEARS_PER_DAY))}</div>`;
+      h += `<button data-c="less">mniej ▴</button></div>`;
+    } else h += `<button data-c="more">więcej ▾</button>`;
+    h += `<button data-c="close" class="x">✕</button>`;
+    cardEl.innerHTML = h;
+  }
+  function openCard(p) {
+    sel = p; selDead = null; cardOpen = true; cardMore = false; lifeData = null; cardUntil = performance.now() + 45000;
+    cardEl.classList.add('on'); renderCard();
+    if (IS_WALL) { autoTarget = p; autoUntil = performance.now() / 1000 + 45; }
+  }
+  function closeCard() { sel = null; cardOpen = false; cardEl.classList.remove('on'); }
+  function cardButton(b) {
+    const a = b.dataset.c;
+    cardUntil = performance.now() + 60000;
+    if (a === 'close') return closeCard();
+    if (a === 'less') { cardMore = false; return renderCard(); }
+    if (a === 'more') {
+      cardMore = true; renderCard();
+      if (worldId && sel && window.terra && window.terra.dbLife) { flushDb(); const id = sel.id; setTimeout(() => window.terra.dbLife(worldId, id).then((L) => { if (sel && sel.id === id && L) { lifeData = L; renderCard(); } }), 150); }
+    }
+  }
+  cardEl.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) cardButton(b); });
+  // kliknięcie w punkcie ekranu (okno: zdarzenie myszy, tapeta: przekazane z procesu głównego)
+  function clickAt(cx, cy) {
+    const wx = wrapX(camX + cx / SCALE), wy = camY + cy / SCALE;
+    let best = null, bd = 1e9;
+    for (const p of people) {
+      if (p.hidden) continue;
+      const dx = Math.abs(dWrap(p.x, wx)), top = p.y - (p.child ? 7 : 9);
+      if (dx > 5 || wy < top - 2 || wy > p.y + 2) continue;
+      const d = dx + Math.abs(wy - (p.y - 4)) * 0.5;
+      if (d < bd) { bd = d; best = p; }
+    }
+    if (best) openCard(best); else if (cardOpen) closeCard();
+  }
+  if (window.terra && window.terra.onClick) window.terra.onClick((m) => {
+    const x = m.fx * innerWidth, y = m.fy * innerHeight, el = document.elementFromPoint(x, y);
+    const b = el && el.closest && el.closest('#card button');
+    if (b) cardButton(b); else if (el && el.closest && el.closest('#card')) cardUntil = performance.now() + 60000; else clickAt(x, y);
+  });
+  setInterval(() => {
+    if (!cardOpen) return;
+    if (sel && !selDead && !people.includes(sel)) selDead = 'dzień ' + dayOf(nowS());
+    if (performance.now() > cardUntil && (IS_WALL || selDead)) return closeCard();
+    if (!cardMore || !lifeData) renderCard();
+  }, 1000);
+  addEventListener('keydown', (e) => { if (e.key === 'Escape') closeCard(); });
+  if (Q.has('karta')) setTimeout(() => { const p = people.filter((q) => !q.child && q.partner != null && q.kids.length).sort((a, b) => b.kids.length - a.kids.length)[0] || people[0]; openCard(p); cardButton({ dataset: { c: 'more' } }); }, 1500);   // test: karta otwarta
   addEventListener('beforeunload', saveWorld);
   let last = performance.now(), lightTimer = 0, renderPaused = false, lastDraw = 0;
   const FPS = IS_WALL ? 30 : IS_WIDGET ? 12 : 60;
@@ -1643,7 +1752,7 @@
     if (keys.has('ArrowRight')) { camX = wrapX(camX + 120 * Math.min(0.1, dt)); camTarget = null; }
     if (camTarget != null) { const d = dWrap(camX, camTarget); camX = wrapX(camX + d * Math.min(1, dt * 3)); if (Math.abs(d) < 1) camTarget = null; }
     const centerCol = wrapC(Math.floor((camX + VW / 2) / T));
-    const camY = clamp(Math.min(surf[centerCol], surf[camp.col]) * T - VH * 0.56, -VH * 0.4, HPX - VH);
+    camY = clamp(Math.min(surf[centerCol], surf[camp.col]) * T - VH * 0.56, -VH * 0.4, HPX - VH);
 
     drawSky(camX, camY, t);
     blitWrapped(tileCv, WPX, 1, camX, camY);
@@ -1654,6 +1763,11 @@
     for (const s of builds) drawBuild(s, camX, camY, t, campNight, dt);
     for (const c of camps) { drawFields(c, camX, camY, t); drawStock(c, camX, camY); for (const u of c.huts) drawHut(u, camX, camY, campNight, t); drawTotem(c, camX, camY); drawSnowman(c, camX, camY); if (c.fireLit) drawFire(c, camX, camY, t, campNight); drawBoat(c, camX, camY, t); }
     for (const p of people) drawPerson(p, camX, camY, t);
+    if (sel && !selDead && !sel.hidden) { // znacznik nad wybraną osobą
+      const x = Math.round(sxOf(sel.x, camX)), y = Math.round(sel.y - camY) - (sel.child ? 9 : 11) - (Math.floor(t * 2) % 2);
+      ctx.fillStyle = '#ffd27a'; ctx.fillRect(x - 1, y, 3, 1); ctx.fillRect(x, y + 1, 1, 1);
+    }
+    if (sel && !selDead && MODE === 'okno' && camTarget == null && !drag) { const d = dWrap(camX + VW / 2, sel.x); if (Math.abs(d) > VW * 0.3) camTarget = wrapX(sel.x - VW / 2); }
     lightTimer -= dt;
     if (lightTimer <= 0) { computeLight(); lightTimer = 0.5; }
     ctx.imageSmoothingEnabled = false;
@@ -1695,5 +1809,5 @@
   }
   document.querySelectorAll('#wbtn button').forEach((b) => b.addEventListener('click', () => window.terra && window.terra.widgetAction(b.dataset.a)));
   requestAnimationFrame(frame);
-  window.__ter = { save: saveWorld, people, camps, builds, weather, spans, creek, dev, moments, moment, look: () => ({ season, yearPos, look }), setCam: (c) => { camX = wrapX(c * T - VW / 2); } };
+  window.__ter = { save: () => { saveWorld(); flushDb(); }, people, camps, builds, weather, spans, creek, dev, moments, moment, look: () => ({ season, yearPos, look }), setCam: (c) => { camX = wrapX(c * T - VW / 2); } };
 })();

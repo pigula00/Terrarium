@@ -175,6 +175,29 @@ function updateTray() {
   ]));
 }
 
+// ---------- kronika (SQLite) ----------
+let db = null;
+function openDb() {
+  try { db = require('./db'); db.open(path.join(app.getPath('userData'), 'kronika.db')); } catch (e) { console.error('baza:', e.message); db = null; }
+}
+ipcMain.handle('db:world', (_e, seed, ending) => (db ? db.world(seed, ending) : null));
+ipcMain.on('db', (_e, w, batch) => { try { if (db && w) db.apply(w, batch); } catch (e) { console.error('baza:', e.message); } });
+ipcMain.handle('db:life', (_e, w, id) => { try { return db ? db.life(w, id) : null; } catch (e) { console.error('baza:', e.message); return null; } });
+
+// ---------- kliknięcia w tapetę (krótkie kliknięcie na pustym pulpicie) ----------
+let mouseWas = false, downAt = null;
+function pollMouse() {
+  if (viewStyle !== 'tapeta' || !view || view.isDestroyed() || paused || !wallpaper || TEST) { mouseWas = false; return; }
+  const down = wallpaper.mouseDown();
+  if (down && !mouseWas) downAt = wallpaper.cursor();
+  if (!down && mouseWas && downAt) {
+    const p = wallpaper.cursor(), r = physicalRect();
+    if (Math.abs(p.x - downAt.x) + Math.abs(p.y - downAt.y) < 8 && p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y < r.y + r.h && wallpaper.desktopInFront())
+      view.webContents.send('click', { fx: (p.x - r.x) / r.w, fy: (p.y - r.y) / r.h });
+  }
+  mouseWas = down;
+}
+
 // ---------- IPC ----------
 ipcMain.on('widget:action', (_e, a) => {
   if (a === 'full') setStyle('tapeta');
@@ -187,10 +210,12 @@ ipcMain.on('widget:action', (_e, a) => {
 app.on('second-instance', () => setStyle('okno'));
 app.on('window-all-closed', () => { /* żyje w zasobniku */ });
 app.whenReady().then(() => {
+  openDb();
   tray = new Tray(trayIcon(32));
   tray.on('click', () => setStyle(viewStyle === 'okno' ? (settings.lastDesktop || 'tapeta') : 'okno'));
   if (settings.style !== 'off') createView(settings.style); else { viewStyle = 'off'; updateTray(); }
   setInterval(watchdog, 3000);
+  setInterval(pollMouse, 40);
   powerMonitor.on('lock-screen', () => { screenLocked = true; updatePause(); });
   powerMonitor.on('unlock-screen', () => { screenLocked = false; updatePause(); });
   screen.on('display-metrics-changed', () => { if (viewStyle === 'tapeta' || viewStyle === 'widzet') setTimeout(() => setStyle(viewStyle), 800); });
