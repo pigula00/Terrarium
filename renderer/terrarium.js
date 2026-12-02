@@ -199,9 +199,11 @@
   const DIG_S = 150;                // sekund kopania jednego kafelka
   const EAT_EVERY_S = 6 * 3600;     // każdy je raz na 6 godzin
   const FIRE_WOOD_S = 2 * 3600;     // ognisko spala 1 drewno na 2 godziny nocy
-  const BIRTH_EVERY_S = 12 * 3600;  // w osadzie rodzi się najwyżej jedno dziecko na 12 godzin
-  const CHILD_GROW_S = 3 * 86400;   // dzieciństwo: 3 dni
-  const LIFE_S = [18 * 86400, 30 * 86400]; // długość życia: 18–30 dni
+  const CHILD_GROW_S = 5 * 86400;   // dzieciństwo: 5 dni świata (15 lat)
+  const LIFE_S = [20 * 86400, 30 * 86400]; // długość życia: 20–30 dni (60–90 lat)
+  const YEARS_PER_DAY = 3;          // wiek pokazywany w latach
+  const KID_GAP_S = 1.1 * 86400;    // najmniejszy odstęp między dziećmi jednej matki
+  const MAX_PEOPLE = 180;
   const BERRY_REGROW_S = 1800;
   const TREE_REGROW_S = [3600, 7200];
   const FOUND_EVERY_S = 2 * 86400;  // nowa osada najwyżej raz na 2 dni z jednego obozu
@@ -211,16 +213,16 @@
   const TOTEM_OFFSET = 3;
   // kolejne odkrycia (dni od powstania świata) – każde widać na ekranie
   const DEVS = [
-    { id: 'farming', day: 3, min: 12, era: 'rolników', text: 'Ktoś wetknął w ziemię garść nasion i doczekał się plonów. Przy osadach powstają pierwsze pola.' },
-    { id: 'mining', day: 5, min: 10, era: 'górników', at: () => camps[0].dig.shaftCol, text: 'Pod ziemią znaleziono twardy kamień i błyszczącą rudę. Nad szybem stanęła drewniana wieża, a górnicy schodzą coraz głębiej.' },
-    { id: 'stone', day: 6, min: 20, era: 'kamieniarzy', at: () => camps[0].col + 15, text: 'Mieszkańcy nauczyli się układać kamienie wydobyte z kopalni. Nowe domy mają kamienne ściany i czerwone dachy.' },
-    { id: 'totem', day: 9, min: 25, at: () => camps[0].col, text: 'W najstarszej osadzie wzniesiono wielki totem. Wieczorami zbierają się przy nim wszyscy.' },
-    { id: 'mills', day: 10, min: 15, era: 'młynarzy', at: () => camps[0].col + 55, text: 'Ktoś zauważył, że wiatr i woda mogą pracować za ludzi. Przy polach staje wiatrak, a na górskim potoku koło wodne.' },
-    { id: 'boats', day: 12, min: 25, at: () => { const c = camps.find((k) => k.shore); return c ? c.shore.water : camps[0].col; }, text: 'Z wydrążonego pnia powstała pierwsza łódź. Rybacy wypływają na wodę.' },
-    { id: 'metal', day: 14, min: 18, era: 'kowali', at: () => camps[0].col + 55, text: 'W ogniu kuźni ruda zamieniła się w metal. Mocniejsze narzędzia przyspieszają pracę.' },
-    { id: 'bridges', day: 16, min: 18, era: 'budowniczych', at: () => (spans.length ? spans[0].a + 8 : camps[0].col), text: 'Mieszkańcy zaczęli przerzucać mosty nad wodą. Wędrowcy nie muszą już brodzić przez jezioro.' },
-    { id: 'storey', day: 20, min: 25, era: 'miasteczek', at: () => camps[0].col + 15, text: 'Domy rosną w górę. Na kamiennych ścianach stawiane są piętra.' },
-    { id: 'power', day: 25, min: 30, era: 'elektryczności', at: () => camps[0].col + 20, text: 'Wiatr i spadająca woda dały pierwszy prąd. Nocą w osadach zapalają się latarnie.' },
+    { id: 'farming', day: 3, min: 4, era: 'rolników', text: 'Ktoś wetknął w ziemię garść nasion i doczekał się plonów. Przy osadach powstają pierwsze pola.' },
+    { id: 'mining', day: 5, min: 6, era: 'górników', at: () => camps[0].dig.shaftCol, text: 'Pod ziemią znaleziono twardy kamień i błyszczącą rudę. Nad szybem stanęła drewniana wieża, a górnicy schodzą coraz głębiej.' },
+    { id: 'stone', day: 7, min: 10, era: 'kamieniarzy', at: () => camps[0].col + 15, text: 'Mieszkańcy nauczyli się układać kamienie wydobyte z kopalni. Nowe domy mają kamienne ściany i czerwone dachy.' },
+    { id: 'totem', day: 9, min: 12, at: () => camps[0].col, text: 'W najstarszej osadzie wzniesiono wielki totem. Wieczorami zbierają się przy nim wszyscy.' },
+    { id: 'mills', day: 11, min: 15, era: 'młynarzy', at: () => camps[0].col + 55, text: 'Ktoś zauważył, że wiatr i woda mogą pracować za ludzi. Przy polach staje wiatrak, a na górskim potoku koło wodne.' },
+    { id: 'boats', day: 12, min: 15, at: () => { const c = camps.find((k) => k.shore); return c ? c.shore.water : camps[0].col; }, text: 'Z wydrążonego pnia powstała pierwsza łódź. Rybacy wypływają na wodę.' },
+    { id: 'metal', day: 14, min: 20, era: 'kowali', at: () => camps[0].col + 55, text: 'W ogniu kuźni ruda zamieniła się w metal. Mocniejsze narzędzia przyspieszają pracę.' },
+    { id: 'bridges', day: 16, min: 20, era: 'budowniczych', at: () => (spans.length ? spans[0].a + 8 : camps[0].col), text: 'Mieszkańcy zaczęli przerzucać mosty nad wodą. Wędrowcy nie muszą już brodzić przez jezioro.' },
+    { id: 'storey', day: 19, min: 30, era: 'miasteczek', at: () => camps[0].col + 15, text: 'Domy rosną w górę. Na kamiennych ścianach stawiane są piętra.' },
+    { id: 'power', day: 23, min: 40, era: 'elektryczności', at: () => camps[0].col + 20, text: 'Wiatr i spadająca woda dały pierwszy prąd. Nocą w osadach zapalają się latarnie.' },
   ];
   const eraName = () => { let e = 'ognia'; for (const d of DEVS) if (d.era && dev[d.id]) e = d.era; return 'epoka ' + e; };
   const LAMP_OFFSETS = [11, 19, 27, 34];
@@ -448,7 +450,7 @@
     const s = bj.struct;
     if (s.kind !== 'bridge') {
       s.progress = Math.min(1, s.progress + k / BUILD[s.kind].s);
-      if (s.progress >= 1) { c.buildJob = null; p.state = 'idle'; if (s.kind === 'hydro') moment('Na górskim potoku stanęła tama z elektrownią wodną. Spadająca woda daje prąd całej okolicy.', s.col); }
+      if (s.progress >= 1) { c.buildJob = null; p.state = 'idle'; bump(p, 'built'); if (s.kind === 'hydro') moment('Na górskim potoku stanęła tama z elektrownią wodną. Spadająca woda daje prąd całej okolicy.', s.col); }
       return;
     }
     s.acc += k;
@@ -464,14 +466,36 @@
   }
   const groundY = (col) => { col = wrapC(col); for (let y = 0; y < TH; y++) { const t = tile[y * TW + col]; if (SOLID.has(t) || (t === LADDER && (y === 0 || tile[(y - 1) * TW + col] !== LADDER))) return y * T; } return HPX; };
 
-  // ---------- istoty ----------
+  // ---------- istoty: imiona, rodziny, zawody ----------
   const SKIN = ['#c98a5e', '#a8714c', '#e0a77a', '#8a5a3c', '#d6955f'];
   const CLOTH = ['#5a7d4a', '#7a4a3a', '#4a5f8a', '#8a7a3a', '#6a4a7a', '#3a6a6a', '#9a5a3a'];
+  const HAIR = ['#2a1a12', '#5a3a22', '#8a5a2a', '#c8a050', '#3a2a1a'];
+  const NAMES_M = ['Adam', 'Bartek', 'Czesław', 'Daniel', 'Edward', 'Feliks', 'Grzegorz', 'Henryk', 'Igor', 'Jan', 'Kacper', 'Leon', 'Marek', 'Nikodem', 'Olek', 'Piotr', 'Roman', 'Stefan', 'Tadeusz', 'Wiktor', 'Zenon', 'Antoni', 'Bogdan', 'Filip', 'Jakub', 'Kazimierz', 'Ludwik', 'Michał', 'Paweł', 'Szymon', 'Tomasz', 'Witold', 'Józef', 'Franciszek'];
+  const NAMES_F = ['Anna', 'Barbara', 'Celina', 'Danuta', 'Ewa', 'Felicja', 'Grażyna', 'Halina', 'Irena', 'Jadwiga', 'Kasia', 'Lena', 'Maria', 'Natalia', 'Ola', 'Paulina', 'Róża', 'Stefania', 'Teresa', 'Wanda', 'Zofia', 'Agata', 'Bożena', 'Helena', 'Julia', 'Kinga', 'Łucja', 'Marta', 'Nina', 'Olga', 'Weronika', 'Zuzanna', 'Janina', 'Alicja'];
+  const SURNAMES = ['Nowak', 'Kowalski', 'Wiśniewski', 'Wójcik', 'Kamiński', 'Lewandowski', 'Zieliński', 'Szymański', 'Woźniak', 'Dąbrowski', 'Kozłowski', 'Jankowski', 'Mazur', 'Kwiatkowski', 'Krawczyk', 'Piotrowski', 'Grabowski', 'Nowakowski', 'Pawłowski', 'Michalski', 'Król', 'Wieczorek', 'Jabłoński', 'Wróbel', 'Majewski', 'Olszewski', 'Stępień', 'Malinowski', 'Jaworski', 'Adamczyk', 'Dudek', 'Nowicki', 'Pawlak', 'Górski', 'Sikora', 'Walczak', 'Baran', 'Rutkowski', 'Michalak', 'Szewczyk', 'Ostrowski', 'Tomaszewski', 'Zalewski', 'Wróblewski', 'Jasiński', 'Bąk', 'Zając', 'Sowa'];
+  const femSur = (s) => s.replace(/ski$/, 'ska').replace(/cki$/, 'cka').replace(/dzki$/, 'dzka');
+  const mascSur = (s) => s.replace(/ska$/, 'ski').replace(/cka$/, 'cki').replace(/dzka$/, 'dzki');
+  const TRAITS = [['pracowity', 'pracowita'], ['wesoły', 'wesoła'], ['spokojny', 'spokojna'], ['ciekawski', 'ciekawska'], ['uparty', 'uparta'], ['troskliwy', 'troskliwa'], ['marzyciel', 'marzycielka'], ['odważny', 'odważna'], ['gadatliwy', 'gadatliwa'], ['nieśmiały', 'nieśmiała']];
+  const PROF = {
+    zbieracz: ['zbieracz', 'zbieraczka'], drwal: ['drwal', 'drwalka'], budowniczy: ['budowniczy', 'budowniczka'], rolnik: ['rolnik', 'rolniczka'],
+    gornik: ['górnik', 'górniczka'], rybak: ['rybak', 'rybaczka'], kowal: ['kowal', 'kowalka'], inzynier: ['inżynier', 'inżynierka'],
+  };
+  const PROF_JOB = { zbieracz: 'food', drwal: 'wood', budowniczy: 'build', rolnik: 'farm', gornik: 'dig', rybak: 'fish', kowal: 'smelt', inzynier: 'build' };
   const people = [];
+  let nextId = 1, bornCount = 0;
+  // kolejka zapisów do bazy (wysyłana do procesu głównego)
+  const dbq = [];
+  const rec = (kind, data) => { if (dbq.length < 5000) dbq.push({ kind, t: Math.round(nowS()), ...data }); };
+  const fullName = (p) => p.name + ' ' + p.surname;
+  const profName = (p) => (p.child ? (p.sex === 'K' ? 'dziewczynka' : 'chłopiec') : p.prof ? PROF[p.prof][p.sex === 'K' ? 1 : 0] : 'bez zajęcia');
   const newPerson = (x, child, home, ageS = 0) => {
+    const sex = rnd() < 0.5 ? 'M' : 'K', sur = SURNAMES[rint(0, SURNAMES.length - 1)];
     const p = {
+      id: nextId++, sex, name: (sex === 'M' ? NAMES_M : NAMES_F)[rint(0, (sex === 'M' ? NAMES_M : NAMES_F).length - 1)], surname: sex === 'K' ? femSur(sur) : sur, maiden: null,
+      father: null, mother: null, fatherName: null, motherName: null, partner: null, partnerName: null, widowed: false, kids: [], lastKid: 0,
+      prof: null, profs: [], gen: 1, trait: rint(0, TRAITS.length - 1), origin: 'przybysz', stat: {},
       x: wrapX(x), y: groundY(Math.floor(wrapX(x) / T)), route: [], state: 'idle', timer: 0, carry: null, face: 1, frame: 0,
-      skin: SKIN[rint(0, SKIN.length - 1)], cloth: CLOTH[rint(0, CLOTH.length - 1)], hair: rnd() < 0.5 ? '#2a1a12' : '#5a3a22',
+      skin: SKIN[rint(0, SKIN.length - 1)], cloth: CLOTH[rint(0, CLOTH.length - 1)], hair: HAIR[rint(0, HAIR.length - 1)],
       child: !!child, ate: 0, job: null, sitAng: rnd() * 6.28, speed: 4 + rnd() * 2,
       home, born: nowS() - ageS, life: LIFE_S[0] + rnd() * (LIFE_S[1] - LIFE_S[0]),
     };
@@ -480,10 +504,54 @@
   };
   const ageOf = (p) => nowS() - p.born;
   const isElder = (p) => ageOf(p) > p.life * 0.75;
+  const yearsOf = (p) => Math.floor(ageOf(p) / 86400 * YEARS_PER_DAY);
+  const personById = (id) => (id == null ? null : people.find((q) => q.id === id) || null);
+  const bump = (p, k, n = 1) => { p.stat[k] = (p.stat[k] || 0) + n; };
+  // spokrewnieni: rodzic i dziecko albo rodzeństwo (choćby przyrodnie)
+  const related = (a, b) => a.id === b.father || a.id === b.mother || b.id === a.father || b.id === a.mother ||
+    (a.father != null && a.father === b.father) || (a.mother != null && a.mother === b.mother);
+  const recPerson = (p) => rec('person', { id: p.id, name: p.name, surname: p.surname, maiden: p.maiden, sex: p.sex, born: Math.round(p.born), father: p.father, mother: p.mother, partner: p.partner, prof: p.prof, camp: p.home, trait: TRAITS[p.trait][0], gen: p.gen, origin: p.origin, life: Math.round(p.life) });
+  function setPartners(a, b) {
+    const w = a.sex === 'K' ? a : b, m = w === a ? b : a;
+    if (!w.maiden) w.maiden = w.surname;
+    w.surname = femSur(mascSur(m.surname));
+    a.partner = b.id; b.partner = a.id; a.widowed = b.widowed = false;
+    w.partnerName = fullName(m); m.partnerName = fullName(w);
+    recPerson(a); recPerson(b); rec('pair', { a: a.id, b: b.id });
+  }
+  function bornChild(mother, father, c) {
+    const p = newPerson(mother.x, true, c.id, 0);
+    p.father = father.id; p.mother = mother.id; p.fatherName = fullName(father); p.motherName = fullName(mother);
+    p.surname = p.sex === 'K' ? femSur(mascSur(father.surname)) : mascSur(father.surname);
+    p.gen = Math.max(father.gen, mother.gen) + 1; p.origin = 'urodzony';
+    p.skin = rnd() < 0.5 ? father.skin : mother.skin; p.hair = rnd() < 0.5 ? father.hair : mother.hair;
+    mother.kids.push(p.id); father.kids.push(p.id); mother.lastKid = nowS();
+    bornCount++; recPerson(p);
+    return p;
+  }
+  // zawody: każdy dorosły dostaje zajęcie, którego osadzie najbardziej brakuje
+  const profWeights = (c) => ({ zbieracz: dev.farming ? 1 : 3, drwal: 3, budowniczy: 2, rolnik: dev.farming ? 3 : 0, gornik: dev.mining ? 3 : 0, rybak: dev.boats && c.shore ? 1 : 0, kowal: dev.metal ? 1 : 0, inzynier: dev.power ? 1 : 0 });
+  function assignProfs(c, list) {
+    const w = profWeights(c), tot = Object.values(w).reduce((a, b) => a + b, 0), adults = list.filter((p) => !p.child && !isElder(p));
+    const cnt = {}; for (const p of adults) if (p.prof && w[p.prof]) cnt[p.prof] = (cnt[p.prof] || 0) + 1;
+    for (const p of adults) {
+      if (p.prof && w[p.prof]) continue;
+      let best = 'drwal', bd = -1e9;
+      for (const [k, v] of Object.entries(w)) { if (!v) continue; const d = v / tot * adults.length - (cnt[k] || 0) + rnd() * 0.3; if (d > bd) { bd = d; best = k; } }
+      p.prof = best; cnt[best] = (cnt[best] || 0) + 1; p.profs.push([best, Math.round(nowS())]);
+      rec('prof', { id: p.id, prof: best });
+    }
+  }
 
   makeCamp(camp.col, true);
-  for (let i = 0; i < 7; i++) newPerson(camp.col * T + rint(-24, 24), false, 0, CHILD_GROW_S + rnd() * 12 * 86400);
-  newPerson(camp.col * T + 6, true, 0, rnd() * 86400);
+  // początek świata: dwoje ludzi przy ognisku
+  {
+    const a = newPerson(camp.col * T - 6, false, 0, CHILD_GROW_S + 86400 * (1 + rnd())), b = newPerson(camp.col * T + 8, false, 0, CHILD_GROW_S + 86400 * (1 + rnd()));
+    a.sex = 'M'; a.name = NAMES_M[rint(0, NAMES_M.length - 1)]; a.surname = mascSur(a.surname);
+    b.sex = 'K'; b.name = NAMES_F[rint(0, NAMES_F.length - 1)]; b.surname = femSur(b.surname);
+    a.origin = b.origin = 'założyciel'; a.life = b.life = LIFE_S[1];
+    setPartners(a, b);
+  }
 
   const routeTo = (p, tx, ty, under) => {
     const D = campOf(p).dig, shaftX = D.shaftCol * T + 2, route = [];
@@ -497,8 +565,8 @@
 
   // ---------- decyzje: praca tylko gdy czegoś brakuje ----------
   const residents = (c) => people.filter((p) => p.home === c.id);
-  const beds = (c) => 6 + c.huts.reduce((n, u) => n + (u.progress >= 1 && !u.ruin ? (u.big ? 6 : u.stone ? 4 : 3) : 0), 0);
-  const needHut = (c, n) => !c.buildJob && c.huts.length < c.hutSites.length && n >= beds(c) - 1;
+  const beds = (c) => 4 + c.huts.reduce((n, u) => n + (u.progress >= 1 && !u.ruin ? (u.big ? 8 : u.stone ? 4 : 3) : 0), 0);
+  const needHut = (c, n) => !c.buildJob && c.huts.length < c.hutSites.length && n >= beds(c) - 3;
   function pickJob(p) {
     const c = campOf(p), n = residents(c).length;
     if (p.child) { p.state = 'play'; routeTo(p, (c.col + rint(-8, 10)) * T, 0, false); p.timer = 20 + rnd() * 40; return; }
@@ -510,41 +578,63 @@
     if (!c.buildJob) planBuild(c);
     // totem w najstarszej osadzie
     if (dev.totem && c === camps[0] && !c.totem && !c.buildJob) { c.totem = { col: wrapC(c.col + TOTEM_OFFSET), progress: 0 }; c.buildJob = { col: c.totem.col, totem: true }; }
-    if (!elder && c.buildJob && !c.buildJob.who) { c.buildJob.who = p; p.state = 'build'; routeTo(p, buildSpot(c.buildJob), 0, false); return; }
-    // pola: zasiać, gdy puste; zebrać, gdy dojrzałe
-    if (dev.farming && !elder) {
-      const fullBarn = c.stock.food > 40 + n * 3;   // pełne spiżarnie: nie sieją więcej
-      if (c.fields.length < FIELD_OFFSETS.length && c.stock.food >= 2 && rnd() < 0.3) c.fields.push({ col: wrapC(c.col + FIELD_OFFSETS[c.fields.length]), planted: 0, worker: null });
-      const ripe = c.fields.find((fl) => !fl.worker && fl.planted && fl.g >= 1);
-      const empty = yearPos < 0.68 && !fullBarn ? c.fields.find((fl) => !fl.worker && !fl.planted) : null;   // późną jesienią i zimą nie sieją
-      const fl = ripe || empty;
-      if (fl && rnd() < 0.6) { fl.worker = p; p.job = fl; p.state = ripe ? 'harvest' : 'sow'; routeTo(p, fl.col * T + 2, 0, false); return; }
-    }
-    // łowienie ryb z łodzi
-    if (dev.boats && season !== 3 && c.stock.food < 40 + n * 3 && c.shore && !c.boat && !elder && rnd() < 0.15) { c.boat = { who: p, phase: 'go' }; p.state = 'fish'; routeTo(p, c.shore.land * T + 2, 0, false); return; }
-    const r = rnd() * (elder ? 1.8 : 1);
-    const wantFood = c.stock.food < 6 + n * 2 + (season === 2 ? n : 0), wantWood = c.stock.wood < 8 + (needHut(c, n) ? HUT_WOOD : 0) + (season === 2 ? 12 : 0) + (dev.mining ? 8 : 0);
-    if (wantFood && r < 0.5) {
-      const b = bushes.filter((x) => x.berries > 0).map((x) => ({ x, d: Math.abs(dWrap(p.x, x.col * T)) })).sort((a, b2) => a.d - b2.d);
-      if (b.length) { const t = b[rint(0, Math.min(3, b.length - 1))].x; p.job = t; p.state = 'gather'; routeTo(p, t.col * T + 2, 0, false); return; }
-    }
-    if (wantWood && r < 0.75) {
-      const live = trees.filter((t) => t.hp > 0).map((t) => ({ t, d: Math.abs(dWrap(p.x, t.col * T)) })).sort((a, b) => a.d - b.d);
-      if (live.length) { const t = live[rint(0, Math.min(2, live.length - 1))].t; p.job = t; p.state = 'chop'; routeTo(p, t.col * T - 3 * Math.sign(dWrap(p.x, t.col * T) || 1), 0, false); return; }
-    }
-    // kuźnia: z rudy i drewna powstaje metal
-    const forge = buildsOf(c, 'forge').find(done);
-    if (forge && !elder && !forge.who && c.stock.ore >= 1 && c.stock.wood >= 2 && c.stock.metal < 10 && r < 0.8) { forge.who = p; p.job = forge; c.stock.ore--; c.stock.wood -= 2; p.state = 'smelt'; routeTo(p, (forge.col - 3) * T + 2, 0, false); return; }
-    // kopalnia: kamień na domy, ruda na metal
-    const D = c.dig, wantStone = (dev.mining || dev.stone) && c.stock.stone < 16 + (dev.metal ? 12 : 0), wantOre = dev.metal && c.stock.ore < 6;
-    if (!c.digBusy && D.idx >= D.plan.length && dev.mining && (wantStone || wantOre)) extendDig(c);
-    if (!c.digBusy && !elder && D.idx < D.plan.length && r < (wantStone || wantOre ? 0.75 : 0.4)) {
-      const d = D.plan[D.idx]; c.digBusy = p; p.job = d; p.state = 'dig';
-      if (d.ladder) routeTo(p, d.c * T + 2, d.r * T, d.r > D.shaftTop);
-      else if (d.up) routeTo(p, d.c * T + 2, d.floor * T, true);
-      else routeTo(p, (d.c - (d.dir || D.dir || -1)) * T + 2, (d.floor || D.floorRow) * T, true);
-      return;
-    }
+    const r = rnd() * (elder ? 1.8 : 1), pref = !elder && p.prof && rnd() < 0.7 ? PROF_JOB[p.prof] : null;
+    const hasBuilders = residents(c).some((q) => q !== p && (q.prof === 'budowniczy' || q.prof === 'inzynier') && !isElder(q));
+    const J = {
+      build: (pr) => {
+        if (elder || !c.buildJob || c.buildJob.who || (!pr && hasBuilders && rnd() < 0.6)) return false;
+        c.buildJob.who = p; p.state = 'build'; routeTo(p, buildSpot(c.buildJob), 0, false); return true;
+      },
+      // pola: zasiać, gdy puste; zebrać, gdy dojrzałe
+      farm: (pr) => {
+        if (!dev.farming || elder) return false;
+        const fullBarn = c.stock.food > 40 + n * 3;   // pełne spiżarnie: nie sieją więcej
+        if (c.fields.length < FIELD_OFFSETS.length && c.stock.food >= 2 && rnd() < 0.3) c.fields.push({ col: wrapC(c.col + FIELD_OFFSETS[c.fields.length]), planted: 0, worker: null });
+        const ripe = c.fields.find((fl) => !fl.worker && fl.planted && fl.g >= 1);
+        const empty = yearPos < 0.68 && !fullBarn ? c.fields.find((fl) => !fl.worker && !fl.planted) : null;   // późną jesienią i zimą nie sieją
+        const fl = ripe || empty;
+        if (!fl || (!pr && rnd() >= 0.6)) return false;
+        fl.worker = p; p.job = fl; p.state = ripe ? 'harvest' : 'sow'; routeTo(p, fl.col * T + 2, 0, false); return true;
+      },
+      // łowienie ryb z łodzi
+      fish: (pr) => {
+        if (!dev.boats || season === 3 || c.stock.food >= 40 + n * 3 || !c.shore || c.boat || elder || (!pr && rnd() >= 0.15)) return false;
+        c.boat = { who: p, phase: 'go' }; p.state = 'fish'; routeTo(p, c.shore.land * T + 2, 0, false); return true;
+      },
+      food: (pr, rr) => {
+        const wantFood = c.stock.food < 6 + n * 2 + (season === 2 ? n : 0);
+        if (!wantFood || rr >= 0.5) return false;
+        const b = bushes.filter((x) => x.berries > 0).map((x) => ({ x, d: Math.abs(dWrap(p.x, x.col * T)) })).sort((a, b2) => a.d - b2.d);
+        if (!b.length) return false;
+        const t = b[rint(0, Math.min(3, b.length - 1))].x; p.job = t; p.state = 'gather'; routeTo(p, t.col * T + 2, 0, false); return true;
+      },
+      wood: (pr, rr) => {
+        const wantWood = c.stock.wood < 8 + (needHut(c, n) ? HUT_WOOD : 0) + (season === 2 ? 12 : 0) + (dev.mining ? 8 : 0) + (pr ? 10 : 0);
+        if (!wantWood || rr >= 0.75) return false;
+        const live = trees.filter((t) => t.hp > 0).map((t) => ({ t, d: Math.abs(dWrap(p.x, t.col * T)) })).sort((a, b) => a.d - b.d);
+        if (!live.length) return false;
+        const t = live[rint(0, Math.min(2, live.length - 1))].t; p.job = t; p.state = 'chop'; routeTo(p, t.col * T - 3 * Math.sign(dWrap(p.x, t.col * T) || 1), 0, false); return true;
+      },
+      // kuźnia: z rudy i drewna powstaje metal
+      smelt: (pr, rr) => {
+        const forge = buildsOf(c, 'forge').find(done);
+        if (!forge || elder || forge.who || c.stock.ore < 1 || c.stock.wood < 2 || c.stock.metal >= 10 || rr >= 0.8) return false;
+        forge.who = p; p.job = forge; c.stock.ore--; c.stock.wood -= 2; p.state = 'smelt'; routeTo(p, (forge.col - 3) * T + 2, 0, false); return true;
+      },
+      // kopalnia: kamień na domy, ruda na metal
+      dig: (pr, rr) => {
+        const D = c.dig, wantStone = (dev.mining || dev.stone) && c.stock.stone < 16 + (dev.metal ? 12 : 0), wantOre = dev.metal && c.stock.ore < 6;
+        if (!c.digBusy && D.idx >= D.plan.length && dev.mining && (wantStone || wantOre)) extendDig(c);
+        if (c.digBusy || elder || D.idx >= D.plan.length || rr >= (wantStone || wantOre ? 0.75 : 0.4)) return false;
+        const d = D.plan[D.idx]; c.digBusy = p; p.job = d; p.state = 'dig';
+        if (d.ladder) routeTo(p, d.c * T + 2, d.r * T, d.r > D.shaftTop);
+        else if (d.up) routeTo(p, d.c * T + 2, d.floor * T, true);
+        else routeTo(p, (d.c - (d.dir || D.dir || -1)) * T + 2, (d.floor || D.floorRow) * T, true);
+        return true;
+      },
+    };
+    if (pref && J[pref](true, 0)) return;
+    for (const k of ['build', 'farm', 'fish', 'food', 'wood', 'smelt', 'dig']) if (J[k](false, r)) return;
     // odwiedziny w sąsiedniej osadzie
     const others = camps.filter((o) => o !== c && o.settled && !o.abandoned && Math.abs(dWrap(c.col * T, o.col * T)) < 260 * T);
     if (others.length && r < 0.47 && rnd() < 0.15) { const o = others[rint(0, others.length - 1)]; p.state = 'visit'; p.visit = o.id; routeTo(p, o.col * T + rint(-10, 10), 0, false); p.timer = 600 + rnd() * 1200; return; }
@@ -560,7 +650,7 @@
     else if (s === 'dig') { p.state = 'digging'; p.timer = DIG_S / (buildsOf(c, 'mine').some(done) ? 1.6 : 1) / toolBoost(c); }
     else if (s === 'build') { p.state = 'building'; }
     else if (s === 'smelt') { p.state = 'smelting'; p.timer = 400; }
-    else if (s === 'carry') { if (p.carry) c.stock[p.carry] = (c.stock[p.carry] || 0) + 1; p.carry = null; p.state = 'idle'; }
+    else if (s === 'carry') { if (p.carry) { c.stock[p.carry] = (c.stock[p.carry] || 0) + 1; bump(p, p.carry); } p.carry = null; p.state = 'idle'; }
     else if (s === 'home') p.state = 'rest';
     else if (s === 'migrate') { if (!c.settled) { c.settled = true; c.fireLit = true; c.founded = nowS(); moment(c.id === 1 ? 'Grupa mieszkańców dotarła na nowe ziemie i rozpaliła ognisko. Powstała druga osada.' : 'Wędrowcy rozpalili ognisko w nowym miejscu. Powstała kolejna osada.', c.col); } p.state = 'idle'; }
     else if (s === 'visit') { p.state = 'visiting'; }
@@ -600,14 +690,14 @@
       if (was === ORE || (was === STONE && dev.mining && rnd() < clamp(0.03 + (d.r - surf[d.c]) * 0.004, 0, 0.3))) { p.carry = 'ore'; p.state = 'carry'; home(); }
       else if (was === STONE) { p.carry = 'stone'; p.state = 'carry'; home(); }
     }
-    if (p.state === 'smelting' && p.timer <= 0) { c.stock.metal++; c.metalMade = (c.metalMade || 0) + 1; if (p.job) p.job.who = null; p.job = null; p.state = 'idle'; }
+    if (p.state === 'smelting' && p.timer <= 0) { c.stock.metal++; bump(p, 'metal'); c.metalMade = (c.metalMade || 0) + 1; if (p.job) p.job.who = null; p.job = null; p.state = 'idle'; }
     if (p.state === 'building') {
       const bj = c.buildJob, hut = bj && bj.hut, k = dt * toolBoost(c);
       if (bj && bj.struct) buildStruct(c, p, bj, k);
       else if (bj && bj.totem) { c.totem.progress = Math.min(1, c.totem.progress + k / HUT_BUILD_S); if (c.totem.progress >= 1) { c.buildJob = null; p.state = 'idle'; } }
       else if (hut && bj.storey) { hut.rebuild = Math.min(1, (hut.rebuild || 0) + k / (HUT_BUILD_S * 1.5)); if (hut.rebuild >= 1) { hut.big = true; delete hut.rebuild; c.buildJob = null; p.state = 'idle'; } }
       else if (hut && bj.rebuild) { hut.rebuild = Math.min(1, (hut.rebuild || 0) + k / HUT_BUILD_S); if (hut.rebuild >= 1) { hut.stone = true; delete hut.rebuild; c.buildJob = null; p.state = 'idle'; } }
-      else if (hut) { hut.progress = Math.min(1, hut.progress + k / HUT_BUILD_S); if (hut.progress >= 1) { if (dev.stone) hut.stone = true; c.buildJob = null; p.state = 'idle'; } }
+      else if (hut) { hut.progress = Math.min(1, hut.progress + k / HUT_BUILD_S); if (hut.progress >= 1) { if (dev.stone) hut.stone = true; c.buildJob = null; p.state = 'idle'; bump(p, 'built'); } }
       else p.state = 'idle';
     }
     if (p.state === 'visiting' && p.timer <= 0) { p.state = 'wander'; p.timer = 0; home(); }
@@ -641,15 +731,18 @@
 
   // ---------- śmierć i groby ----------
   let firstDeath = false;
-  function bury(p) {
+  function bury(p, cause = 'starość') {
     const c = campOf(p);
     people.splice(people.indexOf(p), 1);
+    const mate = personById(p.partner);
+    if (mate) { mate.partner = null; mate.widowed = true; }
+    rec('death', { id: p.id, cause, prof: p.prof, camp: p.home, stat: p.stat });
     if (c.digBusy === p) c.digBusy = null;
     if (c.buildJob && c.buildJob.who === p) c.buildJob.who = null;
     for (const fl of c.fields) if (fl.worker === p) fl.worker = null;
     for (const s of builds) if (s.who === p) s.who = null;
     if (c.boat && c.boat.who === p) c.boat = null;
-    if (!firstDeath) { firstDeath = true; moment('Zmarł pierwszy z mieszkańców. Pochowano go obok osady, a na grobie położono kamień.', c.col - 10); }
+    if (!firstDeath) { firstDeath = true; moment(`${p.sex === 'K' ? 'Zmarła' : 'Zmarł'} ${fullName(p)}, ${p.sex === 'K' ? 'pierwsza' : 'pierwszy'} z mieszkańców tego świata. Na grobie położono kamień.`, c.col - 10); }
     if (c.graves >= GRAVE_OFFSETS.length * 2) { c.graves++; return; }   // cmentarz pełny: nowe pochówki w starych grobach
     for (let k = 0; k < GRAVE_OFFSETS.length * 3; k++) {
       const off = GRAVE_OFFSETS[(c.graves + k) % GRAVE_OFFSETS.length] - 12 * Math.min(1, Math.floor((c.graves + k) / GRAVE_OFFSETS.length));
@@ -662,7 +755,7 @@
   function foundNewCamp(c, list) {
     const now = nowS();
     if (!c.settled || now - c.lastFound < FOUND_EVERY_S || camps.filter((k) => !k.abandoned).length >= 4) return;   // najwyżej 4 osady: reszta świata zostaje dzika
-    if (c.huts.filter((u) => u.progress >= 1).length < c.hutSites.length || list.length < beds(c) - 1) return;
+    if (c.huts.filter((u) => u.progress >= 1).length < Math.min(4, c.hutSites.length) || list.length < Math.min(beds(c) - 1, 26)) return;   // osada pełna: część rodzin rusza dalej
     // miejsce: łąka lub las, z dala od innych osad, płaski teren nad poziomem morza
     let best = null, bestS = -1;
     for (let k = 0; k < 200; k++) {
@@ -676,20 +769,67 @@
       if (score > bestS) { bestS = score; best = col; }
     }
     if (best == null) { c.lastFound = now; return; }
-    const nc = makeCamp(best, false);
+    // wyruszają całe rodziny: para z dziećmi
     const adults = list.filter((p) => !p.child && !isElder(p));
-    const n = Math.min(adults.length - 3, rint(4, 6));
-    if (n < 3) { camps.pop(); c.lastFound = now; return; }
-    for (let i = 0; i < n; i++) {
-      const p = adults.splice(rint(0, adults.length - 1), 1)[0];
+    const want = Math.min(adults.length - 3, rint(4, 6));
+    if (want < 3) { c.lastFound = now; return; }
+    const nc = makeCamp(best, false), group = new Set();
+    for (const a of adults.slice().sort(() => rnd() - 0.5)) {
+      if (group.size >= want) break;
+      if (group.has(a)) continue;
+      group.add(a);
+      const m = list.find((q) => q.id === a.partner); if (m && !isElder(m)) group.add(m);
+      for (const k of list) if (k.child && (k.father === a.id || k.mother === a.id)) group.add(k);
+    }
+    let i = 0;
+    for (const p of group) {
       if (c.digBusy === p) c.digBusy = null;
       if (c.buildJob && c.buildJob.who === p) c.buildJob.who = null;
       for (const s of builds) if (s.who === p) s.who = null;
-      p.home = nc.id; p.state = 'migrate'; p.carry = i % 2 ? 'wood' : 'food'; routeTo(p, nc.col * T + rint(-6, 6), 0, false);
+      for (const fl of c.fields) if (fl.worker === p) fl.worker = null;
+      if (c.boat && c.boat.who === p) { c.boat = null; p.hidden = false; }
+      p.home = nc.id; p.state = 'migrate'; p.job = null; p.carry = p.child ? null : i++ % 2 ? 'wood' : 'food'; routeTo(p, nc.col * T + rint(-6, 6), 0, false);
     }
-    const kid = list.find((p) => p.child);
-    if (kid) { kid.home = nc.id; kid.state = 'migrate'; routeTo(kid, nc.col * T, 0, false); }
     c.lastFound = now;
+  }
+
+  // ---------- rodziny: pary, narodziny, przybysze, zawody ----------
+  let nextWanderer = 0, firstBirth = false, firstPair = false, firstWanderer = false;
+  const fertile = (p) => !p.child && ageOf(p) >= CHILD_GROW_S + 43200 && ageOf(p) < p.life * 0.6;
+  function society(c, list, k, now) {
+    assignProfs(c, list);
+    // pary: samotni dorośli, niespokrewnieni
+    const single = list.filter((p) => !p.child && !isElder(p) && p.partner == null && p.state !== 'migrate');
+    for (const a of single) {
+      if (a.partner != null || a.sex !== 'K' || rnd() > k / 21600) continue;   // średnio po ok. 6 godzinach
+      const m = single.find((b) => b.sex === 'M' && b.partner == null && !related(a, b));
+      if (m) {
+        setPartners(a, m);
+        if (!firstPair) { firstPair = true; moment(`${a.name} i ${m.name} zostali parą. Rodzina się powiększa.`, c.col); }
+      }
+    }
+    // narodziny: gdy jest miejsce w chatach i jedzenie
+    const room = clamp((beds(c) + 3 - list.length) / 6, 0, 1);   // ciasno: dzieci rodzi się mniej
+    for (const w of list) {
+      if (w.sex !== 'K' || !fertile(w) || now - w.lastKid < KID_GAP_S || people.length >= MAX_PEOPLE || c.stock.food < 4) continue;
+      const m = list.find((q) => q.id === w.partner);
+      if (!m || rnd() > k / 86400 * 2 * room) continue;
+      c.stock.food -= 3;
+      const kid = bornChild(w, m, c);
+      if (!firstBirth) { firstBirth = true; moment(`Urodził${kid.sex === 'K' ? 'a' : ''} się ${kid.name}, pierwsze dziecko tego świata. Rodzice: ${w.name} i ${m.name}.`, c.col); }
+    }
+    // przybysz z dalekich stron: gdy ktoś samotny nie ma z kim założyć rodziny (albo świat prawie opustoszał)
+    if (now > nextWanderer && people.length < 60 && camps.filter((x) => x.settled && !x.abandoned).length) {
+      const lonely = list.find((p) => !p.child && !isElder(p) && p.partner == null && !list.some((q) => q.sex !== p.sex && !q.child && !isElder(q) && q.partner == null && !related(p, q)));
+      if (lonely || people.length < 2) {
+        nextWanderer = now + 86400 * (0.7 + rnd() * 0.8);
+        const side = rnd() < 0.5 ? -1 : 1, w = newPerson((c.col + side * rint(70, 110)) * T, false, c.id, CHILD_GROW_S + 86400 * (0.3 + rnd() * 2));
+        if (lonely) { w.sex = lonely.sex === 'K' ? 'M' : 'K'; w.name = w.sex === 'M' ? NAMES_M[rint(0, NAMES_M.length - 1)] : NAMES_F[rint(0, NAMES_F.length - 1)]; w.surname = w.sex === 'K' ? femSur(mascSur(w.surname)) : mascSur(w.surname); }
+        w.state = 'migrate'; routeTo(w, c.col * T + rint(-6, 6), 0, false);
+        recPerson(w);
+        if (!firstWanderer) { firstWanderer = true; moment(`Z dalekich stron ${w.sex === 'K' ? 'przyszła wędrowczyni' : 'przyszedł wędrowiec'}, ${fullName(w)}. ${w.sex === 'K' ? 'Została' : 'Został'} w osadzie.`, c.col + side * 40); }
+      }
+    }
   }
 
   let seedAcc = 0, pathAcc = 0;
@@ -697,7 +837,7 @@
     updateSeason(nowS()); weatherTick(dt, nowS());
     const h = solar(H0), night = h >= 21 || h < 5.5, evening = h >= 19 && h < 21, now = nowS();
     for (const p of people.slice()) {
-      if (p.child && ageOf(p) >= CHILD_GROW_S) p.child = false;
+      if (p.child && ageOf(p) >= CHILD_GROW_S) { p.child = false; rec('adult', { id: p.id }); }
       if (ageOf(p) >= p.life) { bury(p); continue; }
       const c = campOf(p);
       const storm = p.y <= surf[Math.floor(p.x / T)] * T + 2 && precipAt(c.col * T) > 0.6; // w ulewie chowają się (górnicy pod ziemią pracują dalej)
@@ -746,14 +886,14 @@
       }
     }
     if (worldBorn == null) worldBorn = now;
-    for (const d of DEVS) if (!dev[d.id] && now - worldBorn >= d.day * 86400 && (people.length >= d.min || now - worldBorn >= d.day * 2 * 86400)) {
-      dev[d.id] = now; moment(d.text, d.at ? d.at() : camps[0].col + 40);
+    for (const d of DEVS) if (!dev[d.id] && now - worldBorn >= d.day * 86400 && (people.length >= d.min || now - worldBorn >= d.day * 1.25 * 86400)) {
+      dev[d.id] = now; moment(d.text, d.at ? d.at() : camps[0].col + 40); rec('event', { text: d.text });
+      for (const p of people) if (!p.child && !isElder(p) && rnd() < 0.25) p.prof = null;   // część ludzi zmienia zajęcie
     }
     for (const c of camps) {
       const list = residents(c);
-      if (c.settled && list.length < beds(c) && c.stock.food >= 10 && now - c.lastBirth > BIRTH_EVERY_S && list.some((p) => !p.child && !isElder(p))) {
-        c.stock.food -= 6; c.lastBirth = now; newPerson(c.col * T + rint(-6, 6), true, c.id);
-      }
+      c.socAcc = (c.socAcc || 0) + dt;
+      if (c.settled && c.socAcc >= 600) { const k = c.socAcc; c.socAcc = 0; society(c, list, k, now); }
       for (const p of list) { p.ate += dt; if (p.ate >= EAT_EVERY_S) { p.ate = 0; if (c.stock.food > 0) c.stock.food--; } }
       if (c.settled && (night || evening)) { c.fireAcc += dt; if (c.fireAcc >= FIRE_WOOD_S / (season === 3 ? 2 : 1)) { c.fireAcc = 0; if (c.stock.wood > 0) c.stock.wood--; } }
       // zboże rośnie latem najszybciej, zimą wcale; deszcz pomaga
@@ -778,7 +918,9 @@
       trees: trees.map((t) => ({ col: t.col, base: t.base, h: t.h, r: t.r, hp: t.hp, top: t.top, pine: t.pine, felled: !!t.felled, regrowAt: t.regrowAt || 0 })),
       bushes, dev, worldBorn, moments, firstDeath, weather, builds: builds.map(({ who, ...s }) => s),
       camps: camps.map((c) => ({ ...c, buildJob: c.buildJob ? { col: c.buildJob.col, rebuild: !!c.buildJob.rebuild, totem: !!c.buildJob.totem, storey: !!c.buildJob.storey, bi: c.buildJob.struct ? builds.indexOf(c.buildJob.struct) : -1 } : null, digBusy: null, boat: null, fields: c.fields.map((fl) => ({ col: fl.col, planted: fl.planted, g: fl.g || 0 })) })),
-      people: people.map((p) => ({ hidden: false, x: p.x, skin: p.skin, cloth: p.cloth, hair: p.hair, child: p.child, ate: p.ate, sitAng: p.sitAng, speed: p.speed, home: p.home, born: p.born, life: p.life, migrating: p.state === 'migrate' })),
+      nextId, bornCount, nextWanderer, firsts: [firstBirth, firstPair, firstWanderer],
+      people: people.map((p) => ({ hidden: false, x: p.x, skin: p.skin, cloth: p.cloth, hair: p.hair, child: p.child, ate: p.ate, sitAng: p.sitAng, speed: p.speed, home: p.home, born: p.born, life: p.life, migrating: p.state === 'migrate',
+        id: p.id, sex: p.sex, name: p.name, surname: p.surname, maiden: p.maiden, father: p.father, mother: p.mother, fatherName: p.fatherName, motherName: p.motherName, partner: p.partner, partnerName: p.partnerName, widowed: p.widowed, kids: p.kids, lastKid: p.lastKid, prof: p.prof, profs: p.profs, gen: p.gen, trait: p.trait, origin: p.origin, stat: p.stat })),
     };
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(data)); } catch (e) { console.error('zapis', e); }
   }
@@ -810,6 +952,8 @@
         if (q.migrating) p.state = 'idle';
       }
     }
+    nextId = d.nextId || nextId; bornCount = d.bornCount || 0; nextWanderer = d.nextWanderer || 0;
+    [firstBirth, firstPair, firstWanderer] = d.firsts || [false, false, false];
     Object.assign(dev, d.dev || {}); for (const k in dev) dev[k] -= off;
     worldBorn = d.worldBorn != null ? d.worldBorn - off : (camps[0] ? camps[0].founded : null);
     moments.push(...(d.moments || [])); firstDeath = !!d.firstDeath;
@@ -1255,6 +1399,13 @@
     ctx.fillStyle = p.skin; ctx.fillRect(x - 1, y - H, 3, 2);
     const old = isElder(p);
     ctx.fillStyle = old ? '#c8c8c8' : p.hair; ctx.fillRect(x - 1, y - H, 3, 1);
+    if (p.sex === 'K') ctx.fillRect(x - p.face, y - H + 1, 1, p.child ? 1 : 2);   // dłuższe włosy
+    if (!p.child && !old) { // nakrycie głowy według zawodu
+      const hat = { drwal: '#c03a2a', gornik: '#e8c030', rolnik: '#d8c070', rybak: '#3a5a9a', budowniczy: '#e07a20', inzynier: '#f0f0f0', kowal: '#3a3a3a' }[p.prof];
+      if (hat) { ctx.fillStyle = hat; if (p.prof === 'rolnik') ctx.fillRect(x - 2, y - H, 5, 1); else ctx.fillRect(x - 1, y - H - 1, 3, 1); }
+      if (p.prof === 'gornik' && p.y > surf[Math.floor(p.x / T)] * T + 4) { ctx.fillStyle = '#fff6c0'; ctx.fillRect(x + p.face, y - H - 1, 1, 1); }
+      if (p.prof === 'kowal') { ctx.fillStyle = '#4a3a2a'; ctx.fillRect(x - 1, y - 4, 3, 2); }
+    }
     if (old && !p.carry) { ctx.fillStyle = '#7a5a3a'; ctx.fillRect(x + p.face * 2, y - 4, 1, 4); }
     const act = ['chopping', 'digging', 'building', 'picking'].includes(p.state), swing = act && Math.floor(t * 4) % 2;
     ctx.fillStyle = p.skin; ctx.fillRect(x + p.face * 2, y - H + 3 - (swing ? 1 : 0), 1, 1);
@@ -1401,7 +1552,12 @@
   function catchUp(awayS) {
     const from = simNow, t0 = performance.now();
     catchingUp = true;
-    for (let k = 0; k < awayS; k += 2) { simNow += 2000; H0 = campHour(); simulate(2); }
+    const logDays = Q.has('nieobecnosc') && IS_TESTRUN;
+    for (let k = 0; k < awayS; k += 2) {
+      const d0 = Math.floor(simNow / 86400000);
+      simNow += 2000; H0 = campHour(); simulate(2);
+      if (logDays && Math.floor(simNow / 86400000) !== d0) console.log('DZIEN', d0 + 1, 'ludzi', people.length, 'dzieci', people.filter((p) => p.child).length, 'par', people.filter((p) => p.partner != null).length / 2, 'osad', camps.filter((c) => c.settled && !c.abandoned).length, 'ur', bornCount, 'odkr', Object.keys(dev).length, 'jedz', camps.reduce((n, c) => n + c.stock.food, 0));
+    }
     catchingUp = false;
     const missed = moments.filter((m) => m.t > from);
     if (missed.length) momentQueue.push({ ...missed[missed.length - 1], recap: missed.length });
