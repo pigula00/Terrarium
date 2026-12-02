@@ -30,6 +30,15 @@ Zasady:
 - [x] 4. Upływ pokoleń: życie 18–30 dni, siwi starsi z laską, groby przy osadzie, nowe osady (wędrówka grupy), odwiedziny, ruiny opuszczonych osad, odnawianie lasu i zarastanie ścieżek
 - [x] 5. Rzadkie wielkie chwile z podpisem (kamera płynie na miejsce, streszczenie po nieobecności) i powolny rozwój: pola (dzień 3), kamienne domy (6), totem (9), łodzie i rybacy (12)
 
+- [x] 6. Pory roku, pogoda i rozwój cywilizacji
+  - rok świata = 28 dni (wiosna, lato, jesień, zima po 7 dni); kolory trawy i liści, kwiaty, kwitnienie, opadanie liści, śnieg, lód na jeziorze, dłuższe dni latem i krótsze zimą
+  - pogoda: wiatr i wędrujące chmury (deszcz, śnieg, burze z błyskawicami), w ulewie ludzie chowają się, górnicy pracują dalej; deszcz przyspiesza zboże
+  - surowce: drewno, jedzenie, kamień, ruda, metal (stosy widać przy ognisku)
+  - odkrycia: pola (3), kopalnia (5), kamienne domy (6), totem (9), młyny (10), łodzie (12), kuźnia (14), mosty (16), piętrowe domy (20), prąd (25)
+  - budowle: wieża szybowa i kolejne poziomy kopalni z odnogami do rudy, kuźnia, wiatrak, koło wodne na górskim potoku (później tama z elektrownią wodną), most nad jeziorem, turbiny wiatrowe, linie elektryczne, latarnie
+  - najwyżej 4 osady, cmentarz do 24 grobów, las odrasta w miejscu wyciętych drzew
+  - testy:  (wszystko zbudowane od razu),  (chwila roku), ,  (15 dni nadrabiania, wypisuje STAN z )
+
 ## Jak wznowić pracę
 Przeczytaj ten plik, `git log` pokazuje ostatni działający punkt kontrolny.
 Uruchomienie: skrót `Terrarium.lnk` albo `npm start` (tapeta), `npm run okno` (okno).

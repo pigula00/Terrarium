@@ -52,9 +52,9 @@
   const dWrap = (a, b) => { let d = (b - a) % WPX; if (d > WPX / 2) d -= WPX; if (d < -WPX / 2) d += WPX; return d; }; // najkrótsza droga a→b
 
   // ---------- kafelki ----------
-  const GRAVE = 16;
+  const GRAVE = 16, BRIDGE = 17;
   const AIR = 0, DIRT = 1, GRASS = 2, STONE = 3, WATER = 4, SAND = 5, TRUNK = 6, LEAF = 7, PATH = 8, SNOW = 9, ORE = 10, LADDER = 11, BUSH = 12, TORCH = 13, CACTUS = 14, PINE = 15;
-  const SOLID = new Set([DIRT, GRASS, STONE, SAND, PATH, ORE, SNOW]);
+  const SOLID = new Set([DIRT, GRASS, STONE, SAND, PATH, ORE, SNOW, BRIDGE]);
   const tile = new Uint8Array(TW * TH);
   const wall = new Uint8Array(TW * TH);
   const surf = new Int16Array(TW);
@@ -106,6 +106,45 @@
     for (let y = lakeLevel; y < s; y++) if (c > lakeA - 3 && c < lakeB + 3) tile[y * TW + c] = WATER;
   }
 
+  // ---------- potok z gór do jeziora i wąskie wody, nad którymi można przerzucić most ----------
+  const creek = (() => {
+    let a = lakeB + 1; while (a < lakeB + 12 && surf[a] >= lakeLevel) a++;
+    let b = a; while (b < a + 34 && surf[b + 1] <= surf[b]) b++;
+    if (b - a < 10) return null;
+    let mill = a + 4, best = -1;
+    for (let c = a + 4; c <= b - 5; c++) { const drop = surf[c] - surf[c + 2]; if (drop > best) { best = drop; mill = c; } }
+    return { a, b, mill };
+  })();
+  const creekMidX = creek ? ((creek.a + creek.b) / 2) * T : 0;
+  function waterSpans() {
+    const wet = (c) => tile[(surf[c] - 1) * TW + c] === WATER, out = [];
+    let s0 = 0; while (s0 < TW && wet(s0)) s0++;
+    for (let k = 0; k < TW; k++) {
+      if (!wet(wrapC(s0 + k))) continue;
+      let e = k; while (e + 1 < TW && wet(wrapC(s0 + e + 1))) e++;
+      if (e - k + 1 <= 30) {
+        const a = wrapC(s0 + k - 1), b = wrapC(s0 + e + 1);
+        let top = TH; for (let j = k; j <= e; j++) { const c = wrapC(s0 + j); let y = 0; while (y < TH && tile[y * TW + c] !== WATER) y++; top = Math.min(top, y); }
+        out.push({ a, b, row: Math.min(surf[a], surf[b], top - 1) });
+      }
+      k = e;
+    }
+    return out;
+  }
+  const spans = waterSpans();
+  // budowle: { kind, col, owner, progress 0–1, ... }
+  const builds = [];
+  const BUILD = {
+    mine: { s: 1200, cost: { wood: 12 }, w: 3 },
+    forge: { s: 1800, cost: { wood: 10, stone: 12 }, w: 2 },
+    windmill: { s: 2400, cost: { wood: 20, stone: 8 }, w: 2 },
+    watermill: { s: 2400, cost: { wood: 18, stone: 6 }, w: 4 },
+    turbine: { s: 3000, cost: { metal: 4, stone: 4 }, w: 1 },
+    hydro: { s: 3600, cost: { stone: 16, metal: 6 }, w: 4 },
+    lamp: { s: 300, cost: { metal: 1 }, w: 0 },
+    bridge: { s: 200, cost: {}, w: 0 },            // s: sekundy pracy na jedno przęsło (1 drewno)
+  };
+
   // ---------- rośliny ----------
   const trees = [];
   const plantTree = (c) => {
@@ -122,8 +161,10 @@
   };
   const camps = [];
   // drzewa nie rosną przy ognisku, szybie ani na miejscach pod chaty
-  const nearCamp = (c) => (camps.length ? camps : [camp]).some((k) => { const d = Math.round(dWrap(k.col * T, c * T) / T); return Math.abs(d) < 5 || (d >= -9 && d <= -5) || [7, 15, 23, -16, 31].some((o) => Math.abs(d - o) <= 4) || (d >= 33 && d <= 47); });
-  const okTree = (c) => at(c, surf[c]) === GRASS && at(c, surf[c] - 1) === AIR && !nearCamp(c) && !trees.some((t) => Math.abs(dWrap(t.col * T, c * T)) < 4 * T) && surf[c] < SEA;
+  const nearCamp = (c) => (camps.length ? camps : [camp]).some((k) => { const d = Math.round(dWrap(k.col * T, c * T) / T); return Math.abs(d) < 6 || (k.dig && Math.abs(dWrap(k.dig.shaftCol * T, c * T)) < 3 * T) || (!k.dig && d >= -9 && d <= -5) || [7, 15, 23, -16, 31].some((o) => Math.abs(d - o) <= 3) || (d >= 34 && d <= 46); })
+    || builds.some((s) => s.kind !== 'bridge' && s.kind !== 'lamp' && Math.abs(dWrap(s.col * T, c * T)) / T <= BUILD[s.kind].w + 2)
+    || (creek && c >= creek.mill - 7 && c <= creek.mill + 9);
+  const okTree = (c) => at(c, surf[c]) === GRASS && at(c, surf[c] - 1) === AIR && !nearCamp(c) && !trees.some((t) => !t.felled && Math.abs(dWrap(t.col * T, c * T)) < 3 * T) && surf[c] < SEA;
   for (let c = 0; c < TW; c++) {
     const b = biomeOf[c], p = b === B.LAS ? 0.3 : b === B.LAKA ? 0.06 : b === B.GORY ? 0.12 : 0;
     if (rnd() < p && okTree(c)) plantTree(c);
@@ -151,11 +192,19 @@
   const TOTEM_OFFSET = 3;
   // kolejne odkrycia (dni od powstania świata) – każde widać na ekranie
   const DEVS = [
-    { id: 'farming', day: 3, min: 12, text: 'Ktoś wetknął w ziemię garść nasion i doczekał się plonów. Przy osadach powstają pierwsze pola.' },
-    { id: 'stone', day: 6, min: 20, text: 'Mieszkańcy nauczyli się układać kamienie. Nowe domy mają kamienne ściany i czerwone dachy.' },
-    { id: 'totem', day: 9, min: 25, text: 'W najstarszej osadzie wzniesiono wielki totem. Wieczorami zbierają się przy nim wszyscy.' },
-    { id: 'boats', day: 12, min: 25, text: 'Z wydrążonego pnia powstała pierwsza łódź. Rybacy wypływają na wodę.' },
+    { id: 'farming', day: 3, min: 12, era: 'rolników', text: 'Ktoś wetknął w ziemię garść nasion i doczekał się plonów. Przy osadach powstają pierwsze pola.' },
+    { id: 'mining', day: 5, min: 10, era: 'górników', at: () => camps[0].dig.shaftCol, text: 'Pod ziemią znaleziono twardy kamień i błyszczącą rudę. Nad szybem stanęła drewniana wieża, a górnicy schodzą coraz głębiej.' },
+    { id: 'stone', day: 6, min: 20, era: 'kamieniarzy', at: () => camps[0].col + 15, text: 'Mieszkańcy nauczyli się układać kamienie wydobyte z kopalni. Nowe domy mają kamienne ściany i czerwone dachy.' },
+    { id: 'totem', day: 9, min: 25, at: () => camps[0].col, text: 'W najstarszej osadzie wzniesiono wielki totem. Wieczorami zbierają się przy nim wszyscy.' },
+    { id: 'mills', day: 10, min: 15, era: 'młynarzy', at: () => camps[0].col + 55, text: 'Ktoś zauważył, że wiatr i woda mogą pracować za ludzi. Przy polach staje wiatrak, a na górskim potoku koło wodne.' },
+    { id: 'boats', day: 12, min: 25, at: () => { const c = camps.find((k) => k.shore); return c ? c.shore.water : camps[0].col; }, text: 'Z wydrążonego pnia powstała pierwsza łódź. Rybacy wypływają na wodę.' },
+    { id: 'metal', day: 14, min: 18, era: 'kowali', at: () => camps[0].col + 55, text: 'W ogniu kuźni ruda zamieniła się w metal. Mocniejsze narzędzia przyspieszają pracę.' },
+    { id: 'bridges', day: 16, min: 18, era: 'budowniczych', at: () => (spans.length ? spans[0].a + 8 : camps[0].col), text: 'Mieszkańcy zaczęli przerzucać mosty nad wodą. Wędrowcy nie muszą już brodzić przez jezioro.' },
+    { id: 'storey', day: 20, min: 25, era: 'miasteczek', at: () => camps[0].col + 15, text: 'Domy rosną w górę. Na kamiennych ścianach stawiane są piętra.' },
+    { id: 'power', day: 25, min: 30, era: 'elektryczności', at: () => camps[0].col + 20, text: 'Wiatr i spadająca woda dały pierwszy prąd. Nocą w osadach zapalają się latarnie.' },
   ];
+  const eraName = () => { let e = 'ognia'; for (const d of DEVS) if (d.era && dev[d.id]) e = d.era; return 'epoka ' + e; };
+  const LAMP_OFFSETS = [11, 19, 27, 34];
   const dev = {};
   let worldBorn = null;          // ustawiane przy starcie świata
   const moments = [];            // [{ t, text, col }]
@@ -172,7 +221,7 @@
   // simNow: czas świata w ms (zwykle równy zegarowi komputera; w trybie testowym może biec szybciej)
   const start = Date.now();
   let simNow = Date.now();
-  const TEST = FORCE_HOUR != null || SPEED !== 1 || Q.get('zapis') === '0';
+  const TEST = FORCE_HOUR != null || SPEED !== 1 || Q.get('zapis') === '0' || Q.has('demo');
   const campHour = () => {
     if (FORCE_HOUR != null) return (FORCE_HOUR + (simNow - start) / 3600000) % 24;
     const d = new Date(simNow); return d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600;
@@ -181,7 +230,79 @@
   let H0 = campHour();
   // godzina w pierwszym obozie = godzina na twoim zegarze; dalej na wschód/zachód przesunięta
   const hourAtX = (x) => ((H0 + dWrap(camp.col * T, x) / WPX * 24) % 24 + 24) % 24;
-  const sunAt = (h) => sm(5.2, 7.2, h) * (1 - sm(18.3, 20.3, h));
+  const sunCurve = (h) => sm(5.2, 7.2, h) * (1 - sm(18.3, 20.3, h));
+
+  // ---------- pory roku: rok świata trwa 28 dni (po 7 dni na porę) ----------
+  const YEAR_DAYS = 28;
+  const SEASONS = ['wiosna', 'lato', 'jesień', 'zima'];
+  const FORCE_YEAR = Q.has('rok') ? Number(Q.get('rok')) : null;   // test: stała chwila roku (0–1)
+  const mix3 = (a, b, t) => [Math.round(lerp(a[0], b[0], t)), Math.round(lerp(a[1], b[1], t)), Math.round(lerp(a[2], b[2], t))];
+  const kf = (K, d) => { for (let i = 1; i < K.length; i++) if (d <= K[i][0]) return mix3(K[i - 1][1], K[i][1], (d - K[i - 1][0]) / (K[i][0] - K[i - 1][0])); return K[K.length - 1][1]; };
+  const GRASS_K = [[0, [112, 168, 72]], [3, [96, 184, 62]], [10, [84, 160, 56]], [14, [122, 158, 58]], [18, [150, 140, 64]], [21, [128, 122, 72]], [28, [112, 168, 72]]];
+  const LEAF_K = [[0, [130, 186, 96]], [4, [70, 148, 58]], [12, [60, 132, 52]], [15, [120, 140, 50]], [17, [200, 150, 50]], [19.5, [190, 96, 44]], [21, [150, 96, 56]], [28, [130, 186, 96]]];
+  const FLOWERS = [[232, 84, 96], [240, 220, 92], [196, 140, 232], [250, 250, 250]];
+  // wygląd świata w danej chwili roku: kolor trawy i liści, kwiaty, śnieg, lód
+  function seasonLook(y) {
+    const d = (y % 1) * YEAR_DAYS;
+    return {
+      grass: kf(GRASS_K, d), leaf: kf(LEAF_K, d),
+      leafKeep: d < 3 ? lerp(0.08, 1, d / 3) : d < 18.5 ? 1 : d < 21 ? lerp(1, 0.08, (d - 18.5) / 2.5) : 0.08,
+      fall: sm(15, 18, d) * (1 - sm(20.5, 21.5, d)),
+      blossom: Math.max(0, 1 - Math.abs(d - 3) / 2),
+      flowers: sm(2, 4, d) * (1 - sm(12, 15, d)),
+      snow: d >= 21 ? sm(21, 22.5, d) : 1 - sm(0, 1.5, d),
+      ice: d >= 21 ? sm(22, 23.5, d) : 1 - sm(0, 1, d),
+      berries: d < 20,
+    };
+  }
+  let yearPos = 0, season = 0, dayLen = 13.1, look = seasonLook(0), lookKey = -1, needRepaint = false;
+  // godzina „słoneczna”: latem dzień jest dłuższy, zimą krótszy (zegar zostaje ten sam)
+  const solar = (h) => { const sr = 12.75 - dayLen / 2, ss = 12.75 + dayLen / 2; if (h >= sr && h <= ss) return 6.2 + (h - sr) / (ss - sr) * 13.1; return (19.3 + ((h - ss + 24) % 24) / (24 - dayLen) * 10.9) % 24; };
+  const sunAt = (h) => sunCurve(solar(h));
+  const SEASON_TEXT = [
+    'Wiosna. Topnieje śnieg, na drzewach pojawiają się pąki, a na łąkach pierwsze kwiaty.',
+    'Lato. Długie dni, ciepłe noce i gwałtowne burze.',
+    'Jesień. Liście żółkną, a mieszkańcy zbierają plony i gromadzą drewno na zimę.',
+    'Zima. Spadł śnieg, jezioro skuwa lód, a ogniska palą się dłużej.',
+  ];
+  function updateSeason(now) {
+    const y = FORCE_YEAR != null ? FORCE_YEAR : worldBorn == null ? 0 : (((now - worldBorn) / 86400 / YEAR_DAYS) % 1 + 1) % 1;
+    yearPos = y;
+    const ns = Math.floor(y * 4) % 4;
+    if (ns !== season && lookKey >= 0 && FORCE_YEAR == null) moment(SEASON_TEXT[ns], null);
+    season = ns;
+    dayLen = 13.1 + 3.2 * Math.cos(2 * Math.PI * (y - 0.375));
+    const key = Math.floor(y * YEAR_DAYS * 4);
+    if (key !== lookKey) { lookKey = key; look = seasonLook(y); needRepaint = true; }
+  }
+
+  // ---------- pogoda: wiatr i chmury deszczowe wędrujące dookoła świata ----------
+  const weather = { wind: 0.3, windT: 0.3, dir: 1, nextWind: 0, cells: [], nextCell: 0, flow: 0.5 };
+  const cellEnv = (k) => sm(0, 1500, k.age) * (1 - sm(k.life - 1500, k.life, k.age));
+  function cellAt(x) { // [natężenie 0–1, chmura]
+    let best = 0, bc = null;
+    for (const k of weather.cells) { const v = k.str * cellEnv(k) * (1 - sm(k.w * 0.55, k.w, Math.abs(dWrap(k.x, x)))); if (v > best) { best = v; bc = k; } }
+    return [best, bc];
+  }
+  const colAtX = (x) => wrapC(Math.floor(wrapX(x) / T));
+  const precipAt = (x) => { const v = cellAt(x)[0]; return biomeOf[colAtX(x)] === B.PUSTYNIA ? v * 0.15 : v; };
+  const snowsAt = (x) => season === 3 || (season === 0 && yearPos * YEAR_DAYS < 1.5) || surf[colAtX(x)] < 32;
+  function weatherTick(dt, now) {
+    const W = weather;
+    if (now > W.nextWind) { W.windT = clamp(Math.pow(rnd(), 1.4) * (season >= 2 ? 1.1 : 0.85), 0.03, 1); if (rnd() < 0.25) W.dir = -W.dir; W.nextWind = now + 3600 * (2 + rnd() * 6); }
+    W.wind += (W.windT - W.wind) * Math.min(1, dt / 1800);
+    if (now > W.nextCell) {
+      if (W.cells.length < 4) {
+        const storm = season === 1 ? rnd() < 0.5 : season === 0 ? rnd() < 0.15 : false;
+        W.cells.push({ x: rnd() * WPX, w: rint(50, 130) * T, str: storm ? 0.85 + rnd() * 0.15 : 0.35 + rnd() * 0.45, storm, age: 0, life: 3600 * (2 + rnd() * 6) });
+      }
+      W.nextCell = now + 3600 * (3 + rnd() * 9) / [1.2, 0.8, 1.5, 1][season];
+    }
+    for (const k of W.cells) { k.age += dt; k.x = wrapX(k.x + W.dir * (0.004 + 0.02 * W.wind) * dt * T); }
+    if (W.cells.some((k) => k.age >= k.life)) W.cells = W.cells.filter((k) => k.age < k.life);
+    // potok: roztopy wiosną, mało wody zimą, więcej po deszczu
+    W.flow += (clamp([0.9, 0.45, 0.6, 0.2][season] + 0.6 * precipAt(creekMidX), 0, 1.2) - W.flow) * Math.min(1, dt / 3600);
+  }
 
   // ---------- osady ----------
   // plan kopania: szyb i korytarz w stronę lądu (nigdy pod wodę ani przez nią)
@@ -193,9 +314,23 @@
     const shaftCol = wrapC(col + dir * 7), shaftTop = surf[shaftCol], floorRow = shaftTop + 11, plan = [];
     const ok = (c, r) => !isWet(c) && tile[r * TW + c] !== WATER && r > surf[c] + 1;
     for (let r = shaftTop; r < floorRow; r++) plan.push({ c: shaftCol, r, ladder: true });
-    for (let k = 1; k <= 24; k++) { const c = wrapC(shaftCol + dir * k); if (!ok(c, floorRow - 2)) break; plan.push({ c, r: floorRow - 1 }); plan.push({ c, r: floorRow - 2 }); }
-    return { shaftCol, shaftTop, floorRow, plan, idx: 0, dir };
+    for (let k = 1; k <= 24; k++) { const c = wrapC(shaftCol + dir * k); if (!ok(c, floorRow - 2)) break; plan.push({ c, r: floorRow - 1, floor: floorRow, dir }); plan.push({ c, r: floorRow - 2, floor: floorRow, dir }); }
+    return { shaftCol, shaftTop, floorRow, plan, idx: 0, dir, levels: 1, bottom: floorRow };
   };
+  // kopalnia: kolejny, głębszy poziom (co drugi w przeciwną stronę) i odnogi do złóż rudy
+  function extendDig(c) {
+    const D = c.dig, top = D.bottom || D.floorRow, floor = top + 10;
+    if (floor > TH - 5) return false;
+    const dir = (D.levels || 1) % 2 ? -D.dir : D.dir, gal = [];
+    for (let r = top; r < floor; r++) D.plan.push({ c: D.shaftCol, r, ladder: true });
+    for (let k = 1; k <= 20; k++) {
+      const cc = wrapC(D.shaftCol + dir * k); if (isWet(cc) || floor - 2 <= surf[cc] + 1) break;
+      D.plan.push({ c: cc, r: floor - 1, floor, dir }); D.plan.push({ c: cc, r: floor - 2, floor, dir }); gal.push(cc);
+    }
+    for (const cc of gal) for (let r = floor - 3; r >= floor - 7; r--) if (tile[r * TW + cc] === ORE) { for (let rr = floor - 3; rr >= r; rr--) D.plan.push({ c: cc, r: rr, floor, dir, up: true }); break; }
+    D.levels = (D.levels || 1) + 1; D.bottom = floor;
+    return true;
+  }
   // najbliższy brzeg wody (do łowienia ryb)
   function findShore(col) {
     for (let d = 0; d <= 70; d++) for (const sg of [1, -1]) {
@@ -211,7 +346,7 @@
   function makeCamp(col, settled) {
     const c = {
       id: camps.length ? Math.max(...camps.map((x) => x.id)) + 1 : 0, col, settled, founded: nowS(),
-      stock: { wood: 0, food: settled ? 4 : 6 }, huts: [], hutSites: HUT_OFFSETS.map((d) => wrapC(col + d)), buildJob: null,
+      stock: { wood: 0, food: settled ? 4 : 6, stone: 0, ore: 0, metal: 0 }, snowman: null, metalMade: 0, huts: [], hutSites: HUT_OFFSETS.map((d) => wrapC(col + d)), buildJob: null,
       lastBirth: nowS(), fireAcc: 0, fireLit: settled, lastFound: nowS(), dig: makeDig(col), digBusy: null, graves: 0, empty: 0, abandoned: false,
       fields: [], totem: null, shore: findShore(col), boat: null,
     };
@@ -220,6 +355,97 @@
   }
   const campById = (id) => camps.find((c) => c.id === id) || camps[0];
   const campOf = (p) => campById(p.home);
+  // ---------- budowle: wybór miejsca, koszty, plan rozwoju osady ----------
+  const done = (s) => s.progress >= 1;
+  const buildsOf = (c, kind) => builds.filter((s) => s.owner === c.id && (!kind || s.kind === kind));
+  const canPay = (c, cost) => Object.entries(cost).every(([k, v]) => (c.stock[k] || 0) >= v);
+  const pay = (c, cost) => { for (const [k, v] of Object.entries(cost)) c.stock[k] -= v; };
+  const toolBoost = (c) => ((c.metalMade || 0) >= 3 ? 1.5 : 1);
+  const powerOn = () => builds.some((s) => done(s) && ((s.kind === 'turbine' && weather.wind > 0.08) || (s.kind === 'hydro' && weather.flow > 0.15)));
+  const millBonus = (c) => (buildsOf(c, 'windmill').some(done) && weather.wind > 0.12 ? 3 : 0) + (builds.some((s) => s.owner === c.id && (s.kind === 'watermill' || s.kind === 'hydro') && done(s)) ? 2 : 0);
+  const nearestCamp = (col) => { let best = null, bd = 1e9; for (const k of camps) { if (!k.settled || k.abandoned) continue; const d = Math.abs(dWrap(k.col * T, col * T)); if (d < bd) { bd = d; best = k; } } return best; };
+  const spanLen = (s) => wrapC(s.b - s.a) - 1;
+  function siteOk(col, w) {
+    const h0 = surf[col];
+    for (let k = -w; k <= w; k++) { const cc = wrapC(col + k); if (isWet(cc) || Math.abs(surf[cc] - h0) > 1 || at(cc, surf[cc] - 1) === GRAVE || at(cc, surf[cc] - 1) === LADDER) return false; }
+    for (const k of camps) {
+      const d = Math.round(dWrap(k.col * T, col * T) / T);
+      if (Math.abs(d) < 10 + w || (d >= 33 - w && d <= 47 + w) || (d <= -9 && d >= -42)) return false;   // ognisko, chaty, pola, cmentarz
+      if (k.hutSites.some((h) => Math.abs(dWrap(h * T, col * T)) / T < w + 4)) return false;
+      if (Math.abs(dWrap(k.dig.shaftCol * T, col * T)) / T < w + 5) return false;
+    }
+    if (builds.some((s) => s.kind !== 'bridge' && Math.abs(dWrap(s.col * T, col * T)) / T < w + BUILD[s.kind].w + 3)) return false;
+    if (spans.some((sp) => { const d = wrapC(col - sp.a); return d <= spanLen(sp) + 1 + w || wrapC(sp.a - col) <= w + 2; })) return false;
+    if (creek && col >= creek.a - 6 - w && col <= creek.b + w + 2) return false;
+    return true;
+  }
+  function freeSite(c, w, from, to) {
+    for (let d = from; d <= to; d++) for (const sg of [1, -1]) { const col = wrapC(c.col + sg * d); if (siteOk(col, w)) return col; }
+    return null;
+  }
+  function clearTrees(col, w) { // wycinka pod budowę
+    for (const t of trees.slice()) if (Math.abs(dWrap(t.col * T, col * T)) / T <= w + t.r + 1) {
+      for (let y = t.top - t.r - 1; y <= t.base; y++) for (let dx = -t.r; dx <= t.r; dx++) { const v = at(t.col + dx, y); if (v === TRUNK || v === LEAF || v === PINE) set(t.col + dx, y, AIR); }
+      trees.splice(trees.indexOf(t), 1);
+    }
+    for (const b of bushes.slice()) if (Math.abs(dWrap(b.col * T, col * T)) / T <= w + 1) { set(b.col, surf[b.col] - 1, AIR); bushes.splice(bushes.indexOf(b), 1); }
+  }
+  // kolejna budowa osady (gdy są surowce); kolejność = rozwój cywilizacji
+  function planBuild(c) {
+    const mk = (kind, col, extra) => ({ kind, col, owner: c.id, progress: 0, ...extra });
+    const start = (s, cost) => { pay(c, cost); builds.push(s); c.buildJob = { struct: s, col: s.col }; return true; };
+    const site = (kind, from, to) => { const col = freeSite(c, BUILD[kind].w, from, to); if (col == null) return false; clearTrees(col, BUILD[kind].w); return start(mk(kind, col), BUILD[kind].cost); };
+    const unfinished = builds.find((s) => s.owner === c.id && s.kind === 'bridge' && !done(s));
+    if (unfinished) { if (c.stock.wood >= 4) c.buildJob = { struct: unfinished, col: unfinished.a }; return; }
+    if (dev.mining && !buildsOf(c, 'mine').length && canPay(c, BUILD.mine.cost)) { clearTrees(c.dig.shaftCol, 2); start(mk('mine', c.dig.shaftCol), BUILD.mine.cost); return; }
+    if (dev.stone && c.stock.stone >= 8 && c.stock.wood >= 4) {
+      const old = c.huts.find((u) => u.progress >= 1 && !u.stone && !u.ruin);
+      if (old) { c.buildJob = { col: old.col, hut: old, rebuild: true }; old.rebuild = 0; c.stock.stone -= 8; c.stock.wood -= 4; return; }
+    }
+    if (dev.metal && !buildsOf(c, 'forge').length && canPay(c, BUILD.forge.cost) && site('forge', 48, 110)) return;
+    if (dev.mills && c.fields.length >= 3 && !buildsOf(c, 'windmill').length && canPay(c, BUILD.windmill.cost) && site('windmill', 50, 110)) return;
+    if (dev.mills && creek && !builds.some((s) => s.kind === 'watermill' || s.kind === 'hydro') && nearestCamp(creek.mill) === c && canPay(c, BUILD.watermill.cost)) { clearTrees(creek.mill, 4); start(mk('watermill', creek.mill), BUILD.watermill.cost); return; }
+    if (dev.bridges && c.stock.wood >= 8) {
+      const sp = spans.find((x) => !builds.some((s) => s.kind === 'bridge' && s.a === x.a) && nearestCamp(x.a) === c && Math.abs(dWrap(c.col * T, x.a * T)) < 240 * T);
+      if (sp) { const s = mk('bridge', sp.a, { a: sp.a, b: sp.b, row: sp.row, L: 0, R: 0, acc: 0 }); builds.push(s); c.buildJob = { struct: s, col: sp.a }; return; }
+    }
+    if (dev.storey && canPay(c, { stone: 10, metal: 1, wood: 6 })) {
+      const u = c.huts.find((x) => x.stone && !x.big && !x.ruin && x.rebuild == null);
+      if (u) { pay(c, { stone: 10, metal: 1, wood: 6 }); c.buildJob = { col: u.col, hut: u, storey: true }; u.rebuild = 0; return; }
+    }
+    if (dev.power && !buildsOf(c, 'turbine').length && canPay(c, BUILD.turbine.cost) && site('turbine', 56, 130)) return;
+    if (dev.power) {
+      const wm = builds.find((s) => s.kind === 'watermill' && done(s) && s.owner === c.id);
+      if (wm && canPay(c, BUILD.hydro.cost)) { pay(c, BUILD.hydro.cost); wm.kind = 'hydro'; wm.progress = 0; c.buildJob = { struct: wm, col: wm.col }; return; }
+    }
+    const lamps = buildsOf(c, 'lamp').length;
+    if (dev.power && powerOn() && lamps < LAMP_OFFSETS.length && canPay(c, BUILD.lamp.cost)) start(mk('lamp', wrapC(c.col + LAMP_OFFSETS[lamps])), BUILD.lamp.cost);
+  }
+  const bridgeFront = (s) => (s.L <= s.R ? wrapC(s.a + s.L) : wrapC(s.b - s.R));
+  const buildSpot = (bj) => {
+    const s = bj.struct;
+    if (!s) return bj.col * T + (bj.totem ? 2 : 6);
+    if (s.kind === 'bridge') return bridgeFront(s) * T + 2;
+    return (s.col - BUILD[s.kind].w - 1) * T + 2;
+  };
+  function buildStruct(c, p, bj, k) {
+    const s = bj.struct;
+    if (s.kind !== 'bridge') {
+      s.progress = Math.min(1, s.progress + k / BUILD[s.kind].s);
+      if (s.progress >= 1) { c.buildJob = null; p.state = 'idle'; if (s.kind === 'hydro') moment('Na górskim potoku stanęła tama z elektrownią wodną. Spadająca woda daje prąd całej okolicy.', s.col); }
+      return;
+    }
+    s.acc += k;
+    if (s.acc < BUILD.bridge.s) return;
+    s.acc = 0;
+    if (c.stock.wood < 1) { c.buildJob = null; p.state = 'idle'; return; }
+    c.stock.wood--;
+    const left = s.L <= s.R, col = left ? wrapC(s.a + 1 + s.L) : wrapC(s.b - 1 - s.R);
+    set(col, s.row, BRIDGE); if (left) s.L++; else s.R++;
+    s.progress = Math.min(1, (s.L + s.R) / spanLen(s));
+    if (s.L + s.R >= spanLen(s)) { s.progress = 1; c.buildJob = null; p.state = 'idle'; moment('Nad wodą przerzucono drewniany most. Wędrowcy przechodzą suchą stopą.', s.a + Math.round(spanLen(s) / 2)); }
+    else { p.state = 'build'; routeTo(p, buildSpot(bj), 0, false); }
+  }
   const groundY = (col) => { col = wrapC(col); for (let y = 0; y < TH; y++) { const t = tile[y * TW + col]; if (SOLID.has(t) || (t === LADDER && (y === 0 || tile[(y - 1) * TW + col] !== LADDER))) return y * T; } return HPX; };
 
   // ---------- istoty ----------
@@ -255,7 +481,7 @@
 
   // ---------- decyzje: praca tylko gdy czegoś brakuje ----------
   const residents = (c) => people.filter((p) => p.home === c.id);
-  const beds = (c) => 6 + c.huts.filter((u) => u.progress >= 1).length * 3;
+  const beds = (c) => 6 + c.huts.reduce((n, u) => n + (u.progress >= 1 && !u.ruin ? (u.big ? 6 : u.stone ? 4 : 3) : 0), 0);
   const needHut = (c, n) => !c.buildJob && c.huts.length < c.hutSites.length && n >= beds(c) - 1;
   function pickJob(p) {
     const c = campOf(p), n = residents(c).length;
@@ -265,26 +491,23 @@
     if (needHut(c, n) && c.stock.wood >= HUT_WOOD) {
       const col = c.hutSites[c.huts.length]; c.buildJob = { col, hut: { col, progress: 0 } }; c.huts.push(c.buildJob.hut); c.stock.wood -= HUT_WOOD;
     }
-    // kamienne domy: przebudowa drewnianych chat
-    if (dev.stone && !c.buildJob && c.stock.wood >= 10) {
-      const old = c.huts.find((u) => u.progress >= 1 && !u.stone && !u.ruin);
-      if (old) { c.buildJob = { col: old.col, hut: old, rebuild: true }; old.rebuild = 0; c.stock.wood -= 10; }
-    }
+    if (!c.buildJob) planBuild(c);
     // totem w najstarszej osadzie
     if (dev.totem && c === camps[0] && !c.totem && !c.buildJob) { c.totem = { col: wrapC(c.col + TOTEM_OFFSET), progress: 0 }; c.buildJob = { col: c.totem.col, totem: true }; }
-    if (!elder && c.buildJob && !c.buildJob.who) { c.buildJob.who = p; p.state = 'build'; routeTo(p, c.buildJob.col * T + (c.buildJob.totem ? 2 : 6), 0, false); return; }
+    if (!elder && c.buildJob && !c.buildJob.who) { c.buildJob.who = p; p.state = 'build'; routeTo(p, buildSpot(c.buildJob), 0, false); return; }
     // pola: zasiać, gdy puste; zebrać, gdy dojrzałe
     if (dev.farming && !elder) {
+      const fullBarn = c.stock.food > 40 + n * 3;   // pełne spiżarnie: nie sieją więcej
       if (c.fields.length < FIELD_OFFSETS.length && c.stock.food >= 2 && rnd() < 0.3) c.fields.push({ col: wrapC(c.col + FIELD_OFFSETS[c.fields.length]), planted: 0, worker: null });
-      const ripe = c.fields.find((fl) => !fl.worker && fl.planted && nowS() - fl.planted >= CROP_GROW_S);
-      const empty = c.fields.find((fl) => !fl.worker && !fl.planted);
+      const ripe = c.fields.find((fl) => !fl.worker && fl.planted && fl.g >= 1);
+      const empty = yearPos < 0.68 && !fullBarn ? c.fields.find((fl) => !fl.worker && !fl.planted) : null;   // późną jesienią i zimą nie sieją
       const fl = ripe || empty;
       if (fl && rnd() < 0.6) { fl.worker = p; p.job = fl; p.state = ripe ? 'harvest' : 'sow'; routeTo(p, fl.col * T + 2, 0, false); return; }
     }
     // łowienie ryb z łodzi
-    if (dev.boats && c.shore && !c.boat && !elder && rnd() < 0.15) { c.boat = { who: p, phase: 'go' }; p.state = 'fish'; routeTo(p, c.shore.land * T + 2, 0, false); return; }
+    if (dev.boats && season !== 3 && c.stock.food < 40 + n * 3 && c.shore && !c.boat && !elder && rnd() < 0.15) { c.boat = { who: p, phase: 'go' }; p.state = 'fish'; routeTo(p, c.shore.land * T + 2, 0, false); return; }
     const r = rnd() * (elder ? 1.8 : 1);
-    const wantFood = c.stock.food < 6 + n * 2, wantWood = c.stock.wood < 8 + (needHut(c, n) ? HUT_WOOD : 0);
+    const wantFood = c.stock.food < 6 + n * 2 + (season === 2 ? n : 0), wantWood = c.stock.wood < 8 + (needHut(c, n) ? HUT_WOOD : 0) + (season === 2 ? 12 : 0) + (dev.mining ? 8 : 0);
     if (wantFood && r < 0.5) {
       const b = bushes.filter((x) => x.berries > 0).map((x) => ({ x, d: Math.abs(dWrap(p.x, x.col * T)) })).sort((a, b2) => a.d - b2.d);
       if (b.length) { const t = b[rint(0, Math.min(3, b.length - 1))].x; p.job = t; p.state = 'gather'; routeTo(p, t.col * T + 2, 0, false); return; }
@@ -293,11 +516,17 @@
       const live = trees.filter((t) => t.hp > 0).map((t) => ({ t, d: Math.abs(dWrap(p.x, t.col * T)) })).sort((a, b) => a.d - b.d);
       if (live.length) { const t = live[rint(0, Math.min(2, live.length - 1))].t; p.job = t; p.state = 'chop'; routeTo(p, t.col * T - 3 * Math.sign(dWrap(p.x, t.col * T) || 1), 0, false); return; }
     }
-    const D = c.dig;
-    if (!c.digBusy && D.idx < D.plan.length && r < 0.4) {
+    // kuźnia: z rudy i drewna powstaje metal
+    const forge = buildsOf(c, 'forge').find(done);
+    if (forge && !elder && !forge.who && c.stock.ore >= 1 && c.stock.wood >= 2 && c.stock.metal < 10 && r < 0.8) { forge.who = p; p.job = forge; c.stock.ore--; c.stock.wood -= 2; p.state = 'smelt'; routeTo(p, (forge.col - 3) * T + 2, 0, false); return; }
+    // kopalnia: kamień na domy, ruda na metal
+    const D = c.dig, wantStone = (dev.mining || dev.stone) && c.stock.stone < 16 + (dev.metal ? 12 : 0), wantOre = dev.metal && c.stock.ore < 6;
+    if (!c.digBusy && D.idx >= D.plan.length && dev.mining && (wantStone || wantOre)) extendDig(c);
+    if (!c.digBusy && !elder && D.idx < D.plan.length && r < (wantStone || wantOre ? 0.75 : 0.4)) {
       const d = D.plan[D.idx]; c.digBusy = p; p.job = d; p.state = 'dig';
       if (d.ladder) routeTo(p, d.c * T + 2, d.r * T, d.r > D.shaftTop);
-      else routeTo(p, (d.c - (D.dir || -1)) * T + 2, D.floorRow * T, true);
+      else if (d.up) routeTo(p, d.c * T + 2, d.floor * T, true);
+      else routeTo(p, (d.c - (d.dir || D.dir || -1)) * T + 2, (d.floor || D.floorRow) * T, true);
       return;
     }
     // odwiedziny w sąsiedniej osadzie
@@ -310,11 +539,12 @@
 
   function arrive(p) {
     const s = p.state, c = campOf(p);
-    if (s === 'chop') { p.state = 'chopping'; p.timer = 60 + rnd() * 60; }
+    if (s === 'chop') { p.state = 'chopping'; p.timer = (60 + rnd() * 60) / toolBoost(c); }
     else if (s === 'gather') { p.state = 'picking'; p.timer = 25 + rnd() * 20; }
-    else if (s === 'dig') { p.state = 'digging'; p.timer = DIG_S; }
+    else if (s === 'dig') { p.state = 'digging'; p.timer = DIG_S / (buildsOf(c, 'mine').some(done) ? 1.6 : 1) / toolBoost(c); }
     else if (s === 'build') { p.state = 'building'; }
-    else if (s === 'carry') { if (p.carry === 'wood') c.stock.wood++; if (p.carry === 'food') c.stock.food++; p.carry = null; p.state = 'idle'; }
+    else if (s === 'smelt') { p.state = 'smelting'; p.timer = 400; }
+    else if (s === 'carry') { if (p.carry) c.stock[p.carry] = (c.stock[p.carry] || 0) + 1; p.carry = null; p.state = 'idle'; }
     else if (s === 'home') p.state = 'rest';
     else if (s === 'migrate') { if (!c.settled) { c.settled = true; c.fireLit = true; c.founded = nowS(); moment(c.id === 1 ? 'Grupa mieszkańców dotarła na nowe ziemie i rozpaliła ognisko. Powstała druga osada.' : 'Wędrowcy rozpalili ognisko w nowym miejscu. Powstała kolejna osada.', c.col); } p.state = 'idle'; }
     else if (s === 'visit') { p.state = 'visiting'; }
@@ -346,21 +576,27 @@
       p.carry = 'food'; p.state = 'carry'; home();
     }
     if (p.state === 'digging' && p.timer <= 0) {
-      const d = p.job, D = c.dig;
+      const d = p.job, D = c.dig, was = at(d.c, d.r);
       set(d.c, d.r, d.ladder ? LADDER : AIR); wall[d.r * TW + d.c] = 1;
-      if (!d.ladder && d.r === D.floorRow - 2 && Math.round(dWrap(d.c * T, D.shaftCol * T) / T) % 7 === 3) set(d.c, d.r, TORCH);
+      if (!d.ladder && !d.up && d.r === (d.floor || D.floorRow) - 2 && Math.round(dWrap(d.c * T, D.shaftCol * T) / T) % 7 === 3) set(d.c, d.r, TORCH);
       D.idx++; c.digBusy = null; p.job = null; p.state = 'idle';
+      // urobek: głębiej częściej trafia się ruda
+      if (was === ORE || (was === STONE && dev.mining && rnd() < clamp(0.03 + (d.r - surf[d.c]) * 0.004, 0, 0.3))) { p.carry = 'ore'; p.state = 'carry'; home(); }
+      else if (was === STONE) { p.carry = 'stone'; p.state = 'carry'; home(); }
     }
+    if (p.state === 'smelting' && p.timer <= 0) { c.stock.metal++; c.metalMade = (c.metalMade || 0) + 1; if (p.job) p.job.who = null; p.job = null; p.state = 'idle'; }
     if (p.state === 'building') {
-      const bj = c.buildJob, hut = bj && bj.hut;
-      if (bj && bj.totem) { c.totem.progress = Math.min(1, c.totem.progress + dt / HUT_BUILD_S); if (c.totem.progress >= 1) { c.buildJob = null; p.state = 'idle'; } }
-      else if (hut && bj.rebuild) { hut.rebuild = Math.min(1, (hut.rebuild || 0) + dt / HUT_BUILD_S); if (hut.rebuild >= 1) { hut.stone = true; delete hut.rebuild; c.buildJob = null; p.state = 'idle'; } }
-      else if (hut) { hut.progress = Math.min(1, hut.progress + dt / HUT_BUILD_S); if (hut.progress >= 1) { if (dev.stone) hut.stone = true; c.buildJob = null; p.state = 'idle'; } }
+      const bj = c.buildJob, hut = bj && bj.hut, k = dt * toolBoost(c);
+      if (bj && bj.struct) buildStruct(c, p, bj, k);
+      else if (bj && bj.totem) { c.totem.progress = Math.min(1, c.totem.progress + k / HUT_BUILD_S); if (c.totem.progress >= 1) { c.buildJob = null; p.state = 'idle'; } }
+      else if (hut && bj.storey) { hut.rebuild = Math.min(1, (hut.rebuild || 0) + k / (HUT_BUILD_S * 1.5)); if (hut.rebuild >= 1) { hut.big = true; delete hut.rebuild; c.buildJob = null; p.state = 'idle'; } }
+      else if (hut && bj.rebuild) { hut.rebuild = Math.min(1, (hut.rebuild || 0) + k / HUT_BUILD_S); if (hut.rebuild >= 1) { hut.stone = true; delete hut.rebuild; c.buildJob = null; p.state = 'idle'; } }
+      else if (hut) { hut.progress = Math.min(1, hut.progress + k / HUT_BUILD_S); if (hut.progress >= 1) { if (dev.stone) hut.stone = true; c.buildJob = null; p.state = 'idle'; } }
       else p.state = 'idle';
     }
     if (p.state === 'visiting' && p.timer <= 0) { p.state = 'wander'; p.timer = 0; home(); }
-    if (p.state === 'sowing' && p.timer <= 0) { const fl = p.job; if (fl) { fl.planted = nowS(); fl.worker = null; if (c.stock.food > 0) c.stock.food--; } p.job = null; p.state = 'idle'; }
-    if (p.state === 'harvesting' && p.timer <= 0) { const fl = p.job; if (fl) { fl.planted = 0; fl.worker = null; c.stock.food += 5; } p.job = null; p.carry = 'food'; p.state = 'carry'; home(); }
+    if (p.state === 'sowing' && p.timer <= 0) { const fl = p.job; if (fl) { fl.planted = nowS(); fl.g = 0; fl.worker = null; if (c.stock.food > 0) c.stock.food--; } p.job = null; p.state = 'idle'; }
+    if (p.state === 'harvesting' && p.timer <= 0) { const fl = p.job; if (fl) { fl.planted = 0; fl.g = 0; fl.worker = null; c.stock.food += 5 + millBonus(c); } p.job = null; p.carry = 'food'; p.state = 'carry'; home(); }
     if (p.state === 'fishing') {
       const b = c.boat;
       if (!b || b.who !== p) { p.hidden = false; p.state = 'idle'; }
@@ -395,10 +631,12 @@
     if (c.digBusy === p) c.digBusy = null;
     if (c.buildJob && c.buildJob.who === p) c.buildJob.who = null;
     for (const fl of c.fields) if (fl.worker === p) fl.worker = null;
+    for (const s of builds) if (s.who === p) s.who = null;
     if (c.boat && c.boat.who === p) c.boat = null;
     if (!firstDeath) { firstDeath = true; moment('Zmarł pierwszy z mieszkańców. Pochowano go obok osady, a na grobie położono kamień.', c.col - 10); }
+    if (c.graves >= GRAVE_OFFSETS.length * 2) { c.graves++; return; }   // cmentarz pełny: nowe pochówki w starych grobach
     for (let k = 0; k < GRAVE_OFFSETS.length * 3; k++) {
-      const off = GRAVE_OFFSETS[(c.graves + k) % GRAVE_OFFSETS.length] - 12 * Math.floor((c.graves + k) / GRAVE_OFFSETS.length);
+      const off = GRAVE_OFFSETS[(c.graves + k) % GRAVE_OFFSETS.length] - 12 * Math.min(1, Math.floor((c.graves + k) / GRAVE_OFFSETS.length));
       const col = wrapC(c.col + off), y = surf[col] - 1;
       if (at(col, y) === AIR && SOLID.has(at(col, surf[col])) && !c.hutSites.includes(col) && !c.hutSites.includes(wrapC(col - 1))) { set(col, y, GRAVE); c.graves = c.graves + k + 1; return; }
     }
@@ -407,7 +645,7 @@
   // ---------- nowe osady ----------
   function foundNewCamp(c, list) {
     const now = nowS();
-    if (!c.settled || now - c.lastFound < FOUND_EVERY_S) return;
+    if (!c.settled || now - c.lastFound < FOUND_EVERY_S || camps.filter((k) => !k.abandoned).length >= 4) return;   // najwyżej 4 osady: reszta świata zostaje dzika
     if (c.huts.filter((u) => u.progress >= 1).length < c.hutSites.length || list.length < beds(c) - 1) return;
     // miejsce: łąka lub las, z dala od innych osad, płaski teren nad poziomem morza
     let best = null, bestS = -1;
@@ -430,6 +668,7 @@
       const p = adults.splice(rint(0, adults.length - 1), 1)[0];
       if (c.digBusy === p) c.digBusy = null;
       if (c.buildJob && c.buildJob.who === p) c.buildJob.who = null;
+      for (const s of builds) if (s.who === p) s.who = null;
       p.home = nc.id; p.state = 'migrate'; p.carry = i % 2 ? 'wood' : 'food'; routeTo(p, nc.col * T + rint(-6, 6), 0, false);
     }
     const kid = list.find((p) => p.child);
@@ -439,32 +678,37 @@
 
   let seedAcc = 0, pathAcc = 0;
   function simulate(dt) {
-    const h = H0, night = h >= 21 || h < 5.5, evening = h >= 19 && h < 21, now = nowS();
+    updateSeason(nowS()); weatherTick(dt, nowS());
+    const h = solar(H0), night = h >= 21 || h < 5.5, evening = h >= 19 && h < 21, now = nowS();
     for (const p of people.slice()) {
       if (p.child && ageOf(p) >= CHILD_GROW_S) p.child = false;
       if (ageOf(p) >= p.life) { bury(p); continue; }
       const c = campOf(p);
-      if ((night || evening) && p.state !== 'migrate') {
+      const storm = p.y <= surf[Math.floor(p.x / T)] * T + 2 && precipAt(c.col * T) > 0.6; // w ulewie chowają się (górnicy pod ziemią pracują dalej)
+      if ((night || evening || storm) && p.state !== 'migrate') {
         if (!['home', 'rest'].includes(p.state)) {
           if (c.digBusy === p) c.digBusy = null;
           if (c.buildJob && c.buildJob.who === p) c.buildJob.who = null;
           for (const fl of c.fields) if (fl.worker === p) fl.worker = null;
+          for (const s of builds) if (s.who === p) s.who = null;
           if (p.state === 'fishing') { if (c.boat && c.boat.who === p) c.boat.dur = Math.min(c.boat.dur, c.boat.t + 60); } // rybak wraca przed nocą
           else { p.state = 'home'; p.carry = null; routeTo(p, c.col * T + 2 + Math.round(Math.cos(p.sitAng) * 14), 0, false); }
         }
       } else if (p.state === 'rest' || p.state === 'home') p.state = 'idle';
       if (!move(p, dt)) {
-        if (['chop', 'gather', 'dig', 'build', 'carry', 'home', 'migrate', 'visit'].includes(p.state) || ((p.state === 'wander' || p.state === 'play') && p.timer <= 0)) arrive(p);
+        if (['chop', 'gather', 'dig', 'build', 'carry', 'home', 'migrate', 'visit', 'sow', 'harvest', 'fish', 'smelt'].includes(p.state) || ((p.state === 'wander' || p.state === 'play') && p.timer <= 0)) arrive(p);
         else if (p.state === 'idle') pickJob(p);
         workTick(p, dt);
       }
     }
     for (const t of trees) if (t.felled && now > t.regrowAt) {
       // las odrasta w pobliżu wyciętego drzewa
-      let col = wrapC(t.col + rint(-6, 6)), k = 0; while (!okTree(col) && k++ < 60) col = wrapC(t.col + rint(-12, 12));
-      trees.splice(trees.indexOf(t), 1); if (okTree(col)) plantTree(col); break;
+      trees.splice(trees.indexOf(t), 1);
+      if (at(t.col, surf[t.col]) === PATH && !nearCamp(t.col)) set(t.col, surf[t.col], GRASS);   // wydeptana ścieżka pod drzewem znów zarasta
+      let col = t.col, k = 0; while (!okTree(col) && k++ < 60) col = wrapC(t.col + rint(-12, 12));
+      if (okTree(col)) plantTree(col); break;
     }
-    for (const b of bushes) if (b.berries <= 0 && now - b.empty > BERRY_REGROW_S) b.berries = 3;
+    for (const b of bushes) if (b.berries <= 0 && now - b.empty > BERRY_REGROW_S && season !== 3) b.berries = 3;
     // ścieżki, po których nikt nie chodzi, zarastają trawą
     pathAcc += dt;
     if (pathAcc > 60) {
@@ -478,13 +722,16 @@
     seedAcc += dt;
     if (seedAcc > 900) {
       seedAcc = 0;
-      if (trees.filter((t) => !t.felled).length < TREES0) {
-        for (let k = 0; k < 40; k++) { const col = rint(0, TW - 1), b = biomeOf[col]; if ((b === B.LAS || (b === B.LAKA && rnd() < 0.3) || b === B.GORY) && okTree(col)) { plantTree(col); break; } }
+      const alive = trees.filter((t) => !t.felled).length;
+      for (let n = alive < TREES0 * 0.7 ? 3 : 1; n > 0 && alive < TREES0; n--) {
+        for (let k = 0; k < 80; k++) { const col = rint(0, TW - 1), b = biomeOf[col]; if (!(b === B.LAS || (b === B.LAKA && rnd() < 0.3) || b === B.GORY)) continue;
+          if (at(col, surf[col]) === PATH && traffic[col] < 150 && !nearCamp(col)) set(col, surf[col], GRASS);
+          if (okTree(col)) { plantTree(col); break; } }
       }
     }
     if (worldBorn == null) worldBorn = now;
     for (const d of DEVS) if (!dev[d.id] && now - worldBorn >= d.day * 86400 && (people.length >= d.min || now - worldBorn >= d.day * 2 * 86400)) {
-      dev[d.id] = now; moment(d.text, d.id === 'totem' ? camps[0].col : d.id === 'boats' ? (camps.find((c) => c.shore) || camps[0]).shore?.water : camps[0].col + 40);
+      dev[d.id] = now; moment(d.text, d.at ? d.at() : camps[0].col + 40);
     }
     for (const c of camps) {
       const list = residents(c);
@@ -492,7 +739,11 @@
         c.stock.food -= 6; c.lastBirth = now; newPerson(c.col * T + rint(-6, 6), true, c.id);
       }
       for (const p of list) { p.ate += dt; if (p.ate >= EAT_EVERY_S) { p.ate = 0; if (c.stock.food > 0) c.stock.food--; } }
-      if (c.settled && (night || evening)) { c.fireAcc += dt; if (c.fireAcc >= FIRE_WOOD_S) { c.fireAcc = 0; if (c.stock.wood > 0) c.stock.wood--; } }
+      if (c.settled && (night || evening)) { c.fireAcc += dt; if (c.fireAcc >= FIRE_WOOD_S / (season === 3 ? 2 : 1)) { c.fireAcc = 0; if (c.stock.wood > 0) c.stock.wood--; } }
+      // zboże rośnie latem najszybciej, zimą wcale; deszcz pomaga
+      for (const fl of c.fields) if (fl.planted && (fl.g || 0) < 1) fl.g = Math.min(1, (fl.g || 0) + dt / CROP_GROW_S * [1, 1.3, 0.8, 0][season] * (1 + precipAt(fl.col * T)));
+      if (look.snow > 0.6 && !c.snowman && c.settled && list.some((p) => p.child) && rnd() < dt / 7200) c.snowman = { col: wrapC(c.col + 12) };
+      if (c.snowman && look.snow < 0.3) c.snowman = null;
       c.fireLit = c.settled && !c.abandoned && (c.stock.wood > 0 || !(night || evening));
       // opuszczona osada: chaty niszczeją w ruiny
       if (!list.length && c.settled) { c.empty += dt; if (c.empty > 86400 && !c.abandoned) { c.abandoned = true; for (const u of c.huts) u.ruin = true; moment('Ostatni mieszkańcy odeszli. Opuszczona osada powoli zamienia się w ruiny.', c.col); } } else c.empty = 0;
@@ -509,8 +760,8 @@
       v: 2, seed: SEED, savedAt: simNow,
       tile: b64.enc(tile), wall: b64.enc(wall), traffic: Array.from(traffic, (v) => Math.round(v)),
       trees: trees.map((t) => ({ col: t.col, base: t.base, h: t.h, r: t.r, hp: t.hp, top: t.top, pine: t.pine, felled: !!t.felled, regrowAt: t.regrowAt || 0 })),
-      bushes, dev, worldBorn, moments, firstDeath,
-      camps: camps.map((c) => ({ ...c, buildJob: c.buildJob ? { col: c.buildJob.col, rebuild: !!c.buildJob.rebuild, totem: !!c.buildJob.totem } : null, digBusy: null, boat: null, fields: c.fields.map((fl) => ({ col: fl.col, planted: fl.planted })) })),
+      bushes, dev, worldBorn, moments, firstDeath, weather, builds: builds.map(({ who, ...s }) => s),
+      camps: camps.map((c) => ({ ...c, buildJob: c.buildJob ? { col: c.buildJob.col, rebuild: !!c.buildJob.rebuild, totem: !!c.buildJob.totem, storey: !!c.buildJob.storey, bi: c.buildJob.struct ? builds.indexOf(c.buildJob.struct) : -1 } : null, digBusy: null, boat: null, fields: c.fields.map((fl) => ({ col: fl.col, planted: fl.planted, g: fl.g || 0 })) })),
       people: people.map((p) => ({ hidden: false, x: p.x, skin: p.skin, cloth: p.cloth, hair: p.hair, child: p.child, ate: p.ate, sitAng: p.sitAng, speed: p.speed, home: p.home, born: p.born, life: p.life, migrating: p.state === 'migrate' })),
     };
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(data)); } catch (e) { console.error('zapis', e); }
@@ -530,10 +781,13 @@
       c.buildJob = d.buildJob ? { col: d.buildJob.col, hut: c.huts.find((u) => u.col === d.buildJob.col) } : null;
       for (const q of d.people) { const p = newPerson(q.x, q.child, 0, q.child ? rnd() * CHILD_GROW_S : CHILD_GROW_S + rnd() * 12 * 86400); Object.assign(p, { skin: q.skin, cloth: q.cloth, hair: q.hair, sitAng: q.sitAng, speed: q.speed, ate: q.ate || 0 }); }
     } else {
+      builds.length = 0; builds.push(...(d.builds || []));
       for (const q of d.camps) {
         const c = { ...q, lastBirth: q.lastBirth - off, founded: q.founded - off, lastFound: q.lastFound - off, digBusy: null };
-        c.buildJob = q.buildJob ? { col: q.buildJob.col, hut: c.huts.find((u) => u.col === q.buildJob.col), rebuild: q.buildJob.rebuild, totem: q.buildJob.totem } : null;
-        c.fields = (q.fields || []).map((fl) => ({ col: fl.col, planted: fl.planted ? fl.planted - off : 0, worker: null }));
+        c.stock = { wood: 0, food: 0, stone: 0, ore: 0, metal: 0, ...q.stock };
+        const qb = q.buildJob;
+        c.buildJob = !qb ? null : qb.bi >= 0 && builds[qb.bi] ? { struct: builds[qb.bi], col: qb.col } : { col: qb.col, hut: c.huts.find((u) => u.col === qb.col), rebuild: qb.rebuild, totem: qb.totem, storey: qb.storey };
+        c.fields = (q.fields || []).map((fl) => ({ col: fl.col, planted: fl.planted ? fl.planted - off : 0, g: fl.g != null ? fl.g : fl.planted ? clamp((d.savedAt / 1000 - fl.planted) / CROP_GROW_S, 0, 1) : 0, worker: null }));
         if (c.shore === undefined) c.shore = findShore(c.col);
         c.totem = q.totem || null; c.boat = null;
         camps.push(c);
@@ -548,6 +802,7 @@
     Object.assign(dev, d.dev || {}); for (const k in dev) dev[k] -= off;
     worldBorn = d.worldBorn != null ? d.worldBorn - off : (camps[0] ? camps[0].founded : null);
     moments.push(...(d.moments || [])); firstDeath = !!d.firstDeath;
+    if (d.weather) { Object.assign(weather, d.weather); weather.nextWind -= off; weather.nextCell -= off; }
     return d.savedAt - off * 1000;
   }
 
@@ -560,7 +815,7 @@
     [TRUNK]: [[112, 76, 44], [92, 62, 36], [130, 90, 54]], [LEAF]: [[60, 132, 52], [44, 110, 42], [82, 156, 62]],
     [PINE]: [[38, 96, 58], [28, 78, 48], [52, 116, 70]], [PATH]: [[156, 118, 76], [140, 104, 66], [170, 132, 88]],
     [SNOW]: [[236, 242, 250], [214, 224, 238], [250, 252, 255]], [ORE]: [[110, 110, 118], [92, 92, 102], [230, 196, 90]],
-    [CACTUS]: [[70, 140, 70], [52, 116, 56], [92, 164, 86]],
+    [CACTUS]: [[70, 140, 70], [52, 116, 56], [92, 164, 86]], [BRIDGE]: [[150, 104, 60], [128, 88, 50], [168, 120, 72]],
   };
   const WALLC = [[52, 36, 26], [44, 30, 22]], WALLS = [[48, 48, 56], [40, 40, 48]];
   function tilePixels(tx, ty, out) { // wypełnia out (T*T*4) pikselami kafelka
@@ -571,10 +826,20 @@
       if (PAL[v]) {
         const p = PAL[v];
         c = hv < 0.2 ? p[1] : hv > 0.85 ? p[2] : p[0];
+        if (v === GRASS && py < 2) {
+          const g = look.grass; c = hv < 0.2 ? g.map((k) => k * 0.86) : hv > 0.85 || (py === 0 && hash(X, 9) > 0.6) ? g.map((k) => Math.min(255, k * 1.14)) : g;
+          if (py === 0 && hash(X, 13) < look.flowers * 0.1) c = FLOWERS[Math.floor(hash(X, 14) * 4)];
+        }
         if (v === GRASS && py >= 2) c = hv < 0.5 ? PAL[DIRT][0] : PAL[DIRT][1];
-        if (v === GRASS && py === 0 && hash(X, 9) > 0.6) c = PAL[GRASS][2];
         if (v === TRUNK) c = px === 0 || px === 3 ? p[1] : (py + tx) % 3 === 0 ? p[2] : p[0];
-        if ((v === LEAF || v === PINE) && hv < 0.12) c = null;
+        if (v === LEAF) {
+          const L = look.leaf; c = hv < 0.3 ? L.map((k) => k * 0.82) : hv > 0.8 ? L.map((k) => Math.min(255, k * 1.12)) : L;
+          const hf = hash(X, 22); if (hf < look.fall * 0.45) c = hf < look.fall * 0.2 ? [196, 74, 40] : [224, 176, 52];
+          if (hash(X, 23) < look.blossom * 0.3) c = [246, 206, 220];
+          if (hv < 0.12 || hv > 0.12 + 0.88 * look.leafKeep) c = null;
+        }
+        if (v === PINE && hv < 0.12) c = null;
+        if (v === BRIDGE) c = py === 3 ? [92, 62, 36] : px === 3 ? p[1] : p[0];
         if (v === CACTUS && (px === 0 || px === 3) && hv < 0.5) c = null;
         if (v === PATH && py >= 2) c = PAL[DIRT][0];
         if (v === SNOW && py >= 2 && hv < 0.4) c = PAL[STONE][0];
@@ -583,12 +848,17 @@
           if (edgeT && v !== GRASS && v !== PATH && v !== SNOW) c = c.map((k) => k * 1.15);
           if (edgeL || edgeR) c = c.map((k) => k * 0.8);
         }
+        // śnieg na powierzchni (bez pustyni) i na koronach drzew
+        if (c && look.snow > 0.02 && SOLID.has(v) && ty <= surf[tx] && !SOLID.has(at(tx, ty - 1)) && at(tx, ty - 1) !== WATER && biomeOf[tx] !== B.PUSTYNIA) {
+          if ((py === 0 && hash(X, 41) < look.snow * 1.3) || (py === 1 && hash(X, 42) < (look.snow - 0.55) * 1.6)) c = hv < 0.3 ? [214, 224, 238] : [238, 243, 250];
+        }
+        if (c && (v === LEAF || v === PINE) && look.snow > 0.3 && py === 0 && at(tx, ty - 1) !== v && hash(X, 43) < look.snow * 0.8) c = [232, 238, 248];
       } else if (wall[ty * TW + tx] && v !== WATER) {
         const p = ty > surf[tx] + 8 ? WALLS : WALLC;
         c = hv < 0.5 ? p[0] : p[1];
         if (v === LADDER && (px === 0 || px === 3 || py === 1)) c = [150, 108, 62];
       }
-      if (v === BUSH && Math.hypot(px - 1.5, py - 2) < 2.3) c = hv < 0.25 ? [196, 48, 70] : hv < 0.5 ? [52, 120, 48] : [66, 138, 56];
+      if (v === BUSH && Math.hypot(px - 1.5, py - 2) < 2.3) { c = hv < 0.25 ? (look.berries ? [196, 48, 70] : [92, 110, 52]) : hv < 0.5 ? [52, 120, 48] : [66, 138, 56]; if (py <= 1 && look.snow > 0.4) c = [234, 240, 248]; }
       if (v === TORCH) { if (px === 1 && py >= 1) c = [110, 76, 40]; if (px === 1 && py === 0) c = [255, 200, 90]; }
       if (v === GRAVE) { // kamień nagrobny z kopczykiem ziemi
         if ((px === 1 || px === 2) && py >= 0 && py <= 2) c = hv < 0.5 ? [150, 150, 156] : [128, 128, 136];
@@ -625,7 +895,8 @@
   const SKYC = SKY.map(([h, a, b]) => [h, hex(a), hex(b)]);
   const mixc = (a, b, t) => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
   const rgb = (c, a = 1) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`;
-  function skyColors(h) {
+  function skyColors(h0) {
+    const h = solar(h0);
     for (let i = 1; i < SKYC.length; i++) if (h <= SKYC[i][0]) { const t = (h - SKYC[i - 1][0]) / (SKYC[i][0] - SKYC[i - 1][0]); return [mixc(SKYC[i - 1][1], SKYC[i][1], t), mixc(SKYC[i - 1][2], SKYC[i][2], t)]; }
     return [SKYC[0][1], SKYC[0][2]];
   }
@@ -636,7 +907,9 @@
   function drawSky(camX, camY, t) {
     const BAND = 3;
     for (let bx = 0; bx < VW; bx += BAND) {
-      const h = hourAtX(camX + bx), [top, bot] = skyColors(h);
+      const h = hourAtX(camX + bx); let [top, bot] = skyColors(h);
+      const cl = cellAt(camX + bx)[0];
+      if (cl > 0.02) { const gr = mixc([40, 44, 54], [140, 146, 158], sunAt(h)); top = mixc(top, gr, cl * 0.75); bot = mixc(bot, gr, cl * 0.6); }
       const g = ctx.createLinearGradient(0, -camY, 0, -camY + 300);
       g.addColorStop(0, rgb(top)); g.addColorStop(1, rgb(bot));
       ctx.fillStyle = g; ctx.fillRect(bx, 0, BAND, VH);
@@ -651,11 +924,11 @@
     // słońce i księżyc: położenie według godziny w środku widoku
     const hc = hourAtX(camX + VW / 2), cx = VW / 2, horizon = surf[wrapC(Math.floor((camX + VW / 2) / T))] * T - camY;
     const R = Math.min(VW * 0.55, 420);
-    const ang = (hc - 12) / 24 * 2 * Math.PI;
+    const ang = (solar(hc) - 12) / 24 * 2 * Math.PI, overcast = cellAt(camX + VW / 2)[0] > 0.55;
     const sx = cx + Math.sin(ang) * R, sy = horizon - Math.cos(ang) * R * 0.85;
-    if (sy < horizon + 10) { ctx.fillStyle = 'rgba(255,230,150,0.22)'; disc(sx, sy, 12); ctx.fillStyle = '#fff4c2'; disc(sx, sy, 7); }
+    if (sy < horizon + 10 && !overcast) { ctx.fillStyle = 'rgba(255,230,150,0.22)'; disc(sx, sy, 12); ctx.fillStyle = '#fff4c2'; disc(sx, sy, 7); }
     const mx = cx - Math.sin(ang) * R, my = horizon + Math.cos(ang) * R * 0.85;
-    if (my < horizon + 10) { ctx.fillStyle = '#e8ecf4'; disc(mx, my, 5); ctx.fillStyle = rgb(skyColors(hc)[0], 0.9); disc(mx + 2, my - 1, 4); }
+    if (my < horizon + 10 && !overcast) { ctx.fillStyle = '#e8ecf4'; disc(mx, my, 5); ctx.fillStyle = rgb(skyColors(hc)[0], 0.9); disc(mx + 2, my - 1, 4); }
     // wzgórza w tle (paralaksa, z zawijaniem)
     const hb = horizon;
     for (const [k, par, base, col] of [[0, 0.35, hb - 60, [52, 74, 96]], [1, 0.6, hb - 30, [36, 60, 52]]]) {
@@ -667,13 +940,30 @@
     }
     // chmury
     for (const c of clouds) {
-      c.x = wrapX(c.x + c.s * 0.02);
+      c.x = wrapX(c.x + c.s * 0.02 * (0.4 + weather.wind * 3) * weather.dir);
       const x = wrapX(c.x - camX); if (x > VW + 50 && x < WPX - 50) continue;
       const xx = x > WPX - 50 ? x - WPX : x, h = hourAtX(camX + xx), dark = 1 - sunAt(h);
       ctx.fillStyle = rgb(mixc([255, 255, 255], skyColors(h)[0], 0.25 + 0.55 * dark), 0.85);
       const y = c.y - camY; ctx.fillRect(xx | 0, y, c.w, 4); ctx.fillRect((xx + 4) | 0, y - 3, c.w - 10, 3); ctx.fillRect((xx + 8) | 0, y - 5, Math.max(4, c.w - 22), 2);
     }
+    // ciemne chmury deszczowe i burzowe
+    for (const k of weather.cells) {
+      const env = cellEnv(k) * k.str; if (env < 0.05) continue;
+      for (let i = -k.w; i <= k.w; i += 14) {
+        const x = sxOf(k.x + i, camX); if (x < -40 || x > VW + 10) continue;
+        const e = 1 - sm(k.w * 0.5, k.w, Math.abs(i)); if (e <= 0) continue;
+        const dark = 1 - sunAt(hourAtX(camX + x)), y = 46 + hash(i + 999, 3) * 26 - camY, w = 22 + Math.round(hash(i + 999, 4) * 18);
+        ctx.fillStyle = rgb(mixc([150, 154, 164], [40, 44, 56], Math.min(1, dark * 0.7 + (k.storm ? 0.5 : 0.2))), 0.9 * env * e);
+        ctx.fillRect(x | 0, y | 0, w, 6); ctx.fillRect((x + 4) | 0, (y - 4) | 0, w - 8, 4); ctx.fillRect((x + 9) | 0, (y - 7) | 0, Math.max(4, w - 20), 3);
+      }
+    }
   }
+  function pline(x0, y0, x1, y1) { // linia z pikseli
+    x0 = Math.round(x0); y0 = Math.round(y0); x1 = Math.round(x1); y1 = Math.round(y1);
+    const dx = Math.abs(x1 - x0), dy = -Math.abs(y1 - y0), sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1; let e = dx + dy;
+    for (let k = 0; k < 300; k++) { ctx.fillRect(x0, y0, 1, 1); if (x0 === x1 && y0 === y1) break; const e2 = 2 * e; if (e2 >= dy) { e += dy; x0 += sx; } if (e2 <= dx) { e += dx; y0 += sy; } }
+  }
+  function ring(x, y, r) { for (let a = 0; a < 24; a++) ctx.fillRect(Math.round(x + Math.cos(a / 24 * 6.283) * r), Math.round(y + Math.sin(a / 24 * 6.283) * r), 1, 1); }
   function disc(x, y, r) { for (let dy = -r; dy <= r; dy++) { const w = Math.round(Math.sqrt(r * r - dy * dy)); ctx.fillRect(Math.round(x - w), Math.round(y + dy), w * 2 + 1, 1); } }
 
   // ---------- rysowanie obiektów ----------
@@ -684,21 +974,201 @@
       const c = wrapC(c0 + k), sx = (c0 + k) * T - camX;
       for (let y = 0; y < TH; y++) if (tile[y * TW + c] === WATER) {
         const top = y === 0 || tile[(y - 1) * TW + c] !== WATER, depth = y - SEA;
-        ctx.fillStyle = top ? 'rgba(150,200,240,0.75)' : `rgba(${Math.max(10, 40 - depth * 2)},${Math.max(40, 96 - depth * 3)},${Math.max(90, 160 - depth * 3)},0.7)`;
+        const ice = top && look.ice > 0.5 && c > lakeA - 4 && c < lakeB + 4;   // jezioro zamarza, morze nie
+        ctx.fillStyle = ice ? (hash(c, y) < 0.15 ? 'rgba(180,205,228,0.97)' : 'rgba(214,232,246,0.97)') : top ? 'rgba(150,200,240,0.75)' : `rgba(${Math.max(10, 40 - depth * 2)},${Math.max(40, 96 - depth * 3)},${Math.max(90, 160 - depth * 3)},0.7)`;
         ctx.fillRect(sx, y * T - camY, T, T);
-        if (top && Math.sin(t * 2 + c * 0.9) > 0.7) { ctx.fillStyle = 'rgba(255,255,255,0.8)'; ctx.fillRect(sx + 1, y * T - camY, 2, 1); }
+        if (top && !ice && Math.sin(t * 2 + c * 0.9) > 0.7) { ctx.fillStyle = 'rgba(255,255,255,0.8)'; ctx.fillRect(sx + 1, y * T - camY, 2, 1); }
       }
     }
   }
-  function drawHut(u, camX, camY, night) {
+  // potok z wodospadami (więcej wody po deszczu i przy roztopach)
+  function drawCreek(camX, camY, t) {
+    if (!creek) return;
+    const fl = weather.flow, ice = look.ice > 0.5;
+    for (let c = creek.a; c <= creek.b; c++) {
+      const x = Math.round(sxOf(c * T, camX)); if (x < -8 || x > VW + 8) continue;
+      const y = surf[c] * T - camY;
+      ctx.fillStyle = ice ? '#cfe2f0' : '#4a8ad0'; ctx.fillRect(x, y - 1, T, 1);
+      if (fl > 0.75 && !ice) { ctx.fillStyle = 'rgba(74,138,208,0.7)'; ctx.fillRect(x, y - 2, T, 1); }
+      if (!ice && (c * 5 + Math.floor(t * 8 * (0.3 + fl))) % 6 === 0) { ctx.fillStyle = '#d8ecff'; ctx.fillRect(x + 1, y - 1, 2, 1); }
+      if (c < creek.b && surf[c + 1] < surf[c]) { // wodospad na stopniu
+        const yt = surf[c + 1] * T - 1 - camY, w = fl > 0.7 ? 2 : 1;
+        ctx.fillStyle = ice ? '#dbe8f2' : 'rgba(120,180,240,0.85)'; ctx.fillRect(x + T - w, yt, w, y - yt);
+        if (!ice) { ctx.fillStyle = '#ffffff'; ctx.fillRect(x + T - 1, yt + ((Math.floor(t * 12) + c) % Math.max(1, y - yt)), 1, 1); }
+      }
+    }
+  }
+  // deszcz, śnieg, spadające liście i błyskawice
+  const drops = Array.from({ length: 500 }, () => ({ x: Math.random() * 900, y: Math.random() * 500, k: Math.random(), v: 0.7 + Math.random() * 0.6 }));
+  let flash = 0, bolt = null;
+  function drawWeather(camX, camY, dt) {
+    const W = weather, wind = W.wind * W.dir;
+    for (const d of drops) {
+      const wx = camX + d.x, inten = precipAt(wx), snow = snowsAt(wx);
+      const leaf = inten < 0.05 && season === 2 && look.fall > 0.3 && W.wind > 0.25 && d.k < 0.04;
+      d.y += (snow || leaf ? 12 + 6 * d.v : 140 * d.v) * dt;
+      d.x += wind * (snow || leaf ? 18 : 30) * dt + (leaf ? Math.sin(d.y * 0.2) * 0.3 : 0);
+      const gy = groundY(colAtX(wx)) - camY;
+      if (d.y > gy || d.y > VH || d.x < -12 || d.x > VW + 12) { d.y = -2 - Math.random() * 30; d.x = Math.random() * (VW + 20) - 10; continue; }
+      if (inten > 0.05 + d.k * 0.95) {
+        if (snow) { ctx.fillStyle = 'rgba(248,250,255,0.9)'; ctx.fillRect(d.x | 0, d.y | 0, 1, 1); }
+        else { ctx.fillStyle = 'rgba(176,196,226,0.5)'; ctx.fillRect(d.x | 0, d.y | 0, 1, 3); }
+      } else if (leaf) { ctx.fillStyle = d.v > 1 ? '#d88a34' : '#b8542a'; ctx.fillRect(d.x | 0, d.y | 0, 1, 1); }
+    }
+    flash = Math.max(0, flash - dt);
+    const storm = W.cells.find((k) => k.storm && Math.abs(dWrap(camX + VW / 2, k.x)) < k.w + VW / 2);
+    if (storm && cellAt(storm.x)[0] > 0.6 && Math.random() < dt * 0.06) {
+      const x = sxOf(storm.x + (Math.random() - 0.5) * storm.w, camX);
+      if (x > 0 && x < VW) {
+        flash = 0.35; bolt = [];
+        let bx = x, by = 50 - camY; const gy = groundY(colAtX(camX + x)) - camY;
+        for (let k = 0; k < 60 && by < gy; k++) { const nx = bx + (Math.random() - 0.5) * 8, ny = Math.min(gy, by + 4 + Math.random() * 8); bolt.push([bx, by, nx, ny]); bx = nx; by = ny; }
+      }
+    }
+    if (flash > 0) {
+      ctx.fillStyle = `rgba(230,235,255,${flash * 0.5})`; ctx.fillRect(0, 0, VW, VH);
+      if (bolt && flash > 0.15) { ctx.fillStyle = '#ffffff'; for (const [a, b, c2, d2] of bolt) pline(a, b, c2, d2); }
+    }
+  }
+  function drawSnowman(c, camX, camY) {
+    if (!c.snowman) return;
+    const x = Math.round(sxOf(c.snowman.col * T + 2, camX)), y = groundY(c.snowman.col) - camY;
+    if (x < -10 || x > VW + 10) return;
+    ctx.fillStyle = '#eef3fa'; disc(x, y - 3, 3); disc(x, y - 8, 2); disc(x, y - 12, 2);
+    ctx.fillStyle = '#222'; ctx.fillRect(x - 1, y - 13, 1, 1); ctx.fillRect(x + 1, y - 13, 1, 1); ctx.fillRect(x - 2, y - 15, 5, 1); ctx.fillRect(x - 1, y - 17, 3, 2);
+    ctx.fillStyle = '#f08030'; ctx.fillRect(x + 1, y - 12, 2, 1);
+  }
+  function smoke(x, y, t, seed, n = 4) { // dym z komina, znoszony przez wiatr
+    for (let i = 0; i < n; i++) {
+      const a = (t * 0.35 + i / n + hash(seed, i)) % 1;
+      ctx.fillStyle = `rgba(190,190,198,${0.55 * (1 - a)})`;
+      ctx.fillRect(Math.round(x + weather.wind * weather.dir * a * 14 + Math.sin(a * 6 + i) * 1.5), Math.round(y - a * 16), 2, 2);
+    }
+  }
+  function scaffold(x0, y0, w, prog) {
+    const h = 4 + Math.round(12 * prog), b = Math.round(8 * prog);
+    ctx.fillStyle = '#8a8a90'; ctx.fillRect(x0 + 1, y0 - b - 1, w - 2, b);
+    ctx.fillStyle = '#6a4a2a'; ctx.fillRect(x0, y0 - h, 1, h); ctx.fillRect(x0 + w - 1, y0 - h, 1, h); ctx.fillRect(x0, y0 - h, w, 1);
+  }
+  // zapasy osady: stos drewna przy ognisku, kamień, ruda i sztaby metalu
+  function drawStock(c, camX, camY) {
+    if (!c.settled || c.abandoned) return;
+    const x0 = Math.round(sxOf((c.col - 5) * T, camX)), y0 = groundY(c.col - 4) - camY;
+    if (x0 < -40 || x0 > VW + 40) return;
+    const logs = Math.min(12, Math.ceil(c.stock.wood / 3));
+    for (let i = 0; i < logs; i++) { const row = Math.floor(i / 3), x = x0 + (i % 3) * 4 + (row % 2) * 2, y = y0 - 2 - row * 2; ctx.fillStyle = '#7a4e2c'; ctx.fillRect(x, y, 4, 2); ctx.fillStyle = '#c8986a'; ctx.fillRect(x, y, 1, 1); }
+    const sx = Math.round(sxOf(c.col * T + 16, camX)), sy = groundY(c.col + 4) - camY, st = Math.min(6, Math.ceil((c.stock.stone || 0) / 4));
+    for (let i = 0; i < st; i++) { ctx.fillStyle = i % 2 ? '#8a8a92' : '#9e9ea6'; ctx.fillRect(sx + (i % 2) * 3, sy - 2 - Math.floor(i / 2) * 2, 3, 2); }
+    if (c.stock.ore > 0) { ctx.fillStyle = '#d8b850'; ctx.fillRect(sx + 1, sy - 3 - Math.floor(st / 2) * 2, 2, 1); }
+    for (let i = 0; i < Math.min(4, c.stock.metal || 0); i++) { ctx.fillStyle = '#c4ccd6'; ctx.fillRect(sx - 4, sy - 1 - i, 3, 1); }
+  }
+  function drawBridge(s, camX, camY) {
+    const n = spanLen(s);
+    for (let k = 1; k <= n; k++) {
+      if (!(k <= s.L || k > n - s.R)) continue;
+      const cc = wrapC(s.a + k), x = Math.round(sxOf(cc * T, camX)); if (x < -6 || x > VW + 6) continue;
+      const y = s.row * T - camY;
+      ctx.fillStyle = '#7a5434'; ctx.fillRect(x, y - 4, T, 1); if (k % 2 === 0) ctx.fillRect(x, y - 4, 1, 4);
+      if (k % 5 === 2) { ctx.fillStyle = dev.stone ? '#7c7c84' : '#5a3e26'; ctx.fillRect(x + 1, y + T, 2, Math.max(0, surf[cc] * T - (s.row + 1) * T)); }
+    }
+  }
+  // linie elektryczne od elektrowni do osady
+  function drawWires(camX, camY) {
+    for (const s of builds) {
+      if (!done(s) || (s.kind !== 'turbine' && s.kind !== 'hydro')) continue;
+      const c = campById(s.owner), from = s.kind === 'hydro' ? s.col - 6 : s.col - 2, to = c.col + 10;
+      const d = Math.round(dWrap(from * T, to * T) / T), n = Math.max(1, Math.round(Math.abs(d) / 12));
+      let px = null, py = null;
+      for (let i = 0; i <= n; i++) {
+        const col = wrapC(from + Math.round(d * i / n)), x = Math.round(sxOf(col * T + 2, camX)), y = groundY(col) - camY - 12;
+        if (x > -60 && x < VW + 60) { ctx.fillStyle = '#4a3a2c'; ctx.fillRect(x, y, 1, 12); ctx.fillRect(x - 1, y, 3, 1); }
+        if (px != null && Math.abs(x - px) < 200 && Math.max(x, px) > -10 && Math.min(x, px) < VW + 10) { ctx.fillStyle = 'rgba(30,30,34,0.8)'; const mx = (px + x) / 2, my = Math.max(py, y) + 3; pline(px, py, mx, my); pline(mx, my, x, y); }
+        px = x; py = y;
+      }
+    }
+  }
+  function drawBuild(s, camX, camY, t, night, dt) {
+    if (s.kind === 'bridge') { drawBridge(s, camX, camY); return; }
+    const W = BUILD[s.kind].w, x = Math.round(sxOf(s.col * T + 2, camX)), y = groundY(s.col) - camY;
+    if (x < -60 || x > VW + 60) return;
+    if (s.progress < 1) { if (s.kind !== 'lamp') scaffold(x - W * T - 2, s.kind === 'hydro' || s.kind === 'watermill' ? groundY(s.col - 2) - camY : y, W * T * 2 + 5, s.progress); return; }
+    const pw = powerOn();
+    if (s.kind === 'mine') { // wieża szybowa z kołem i wózek z urobkiem
+      const c = campById(s.owner), o = Math.sign(dWrap(c.col * T, s.col * T)) || 1, busy = c.digBusy && c.digBusy.state === 'digging';
+      s.ang = (s.ang || 0) + (busy ? dt * 3 : 0);
+      ctx.fillStyle = '#6a4a2a'; pline(x - 5, y - 1, x - 1, y - 15); pline(x + 5, y - 1, x + 1, y - 15); ctx.fillRect(x - 4, y - 6, 9, 1); ctx.fillRect(x - 2, y - 11, 5, 1);
+      ctx.fillStyle = '#4a3420'; ring(x, y - 16, 3);
+      pline(x - Math.cos(s.ang) * 3, y - 16 - Math.sin(s.ang) * 3, x + Math.cos(s.ang) * 3, y - 16 + Math.sin(s.ang) * 3);
+      ctx.fillStyle = '#b8a070'; ctx.fillRect(x + 3, y - 16, 1, 15);
+      const cx = x + o * 10 - 3;
+      ctx.fillStyle = '#5a5a62'; ctx.fillRect(cx, y - 4, 7, 3); ctx.fillStyle = '#2a2a2a'; ctx.fillRect(cx + 1, y - 1, 1, 1); ctx.fillRect(cx + 5, y - 1, 1, 1);
+      ctx.fillStyle = '#8e8e96'; ctx.fillRect(cx + 1, y - 5, 5, 1); ctx.fillStyle = '#e0c060'; ctx.fillRect(cx + 3, y - 5, 1, 1);
+    } else if (s.kind === 'forge') { // kuźnia: kamienne ściany, palenisko, kowadło
+      const x0 = x - 8, work = s.who && s.who.state === 'smelting';
+      for (let yy = 0; yy < 9; yy++) for (let xx = 0; xx < 16; xx++) { ctx.fillStyle = (xx + (yy % 2) * 2) % 5 === 0 ? '#5e5e64' : hash(s.col * 7 + xx, yy) < 0.5 ? '#86868e' : '#78787f'; ctx.fillRect(x0 + xx, y - 1 - yy, 1, 1); }
+      for (let k = 0; k < 4; k++) { ctx.fillStyle = look.snow > 0.4 && k >= 2 ? '#eef3fa' : k % 2 ? '#3e3e4c' : '#4a4a5a'; ctx.fillRect(x0 - 1 + k * 2, y - 10 - k, 18 - k * 4, 1); }
+      ctx.fillStyle = '#6a6a70'; ctx.fillRect(x0 + 11, y - 18, 3, 7);
+      ctx.fillStyle = work ? (Math.sin(t * 13) > 0 ? '#ffb848' : '#ff8a30') : '#2a1a12'; ctx.fillRect(x0 + 3, y - 6, 5, 5);
+      ctx.fillStyle = '#34343c'; ctx.fillRect(x0 + 18, y - 4, 5, 1); ctx.fillRect(x0 + 19, y - 3, 3, 2);
+      if (work) { smoke(x0 + 12, y - 20, t, s.col, 5); if (Math.floor(t * 6) % 3 === 0) { ctx.fillStyle = '#ffd070'; ctx.fillRect(x0 + 19 + Math.floor(hash(Math.floor(t * 6), 1) * 4), y - 6 - Math.floor(hash(Math.floor(t * 6), 2) * 3), 1, 1); } }
+    } else if (s.kind === 'windmill') { // wiatrak: skrzydła kręcą się z siłą wiatru
+      for (let k = 0; k < 17; k++) { const w = 8 - Math.floor(k / 4); ctx.fillStyle = k % 3 ? '#ded4bc' : '#cbbfa4'; ctx.fillRect(x - Math.floor(w / 2), y - 1 - k, w, 1); }
+      ctx.fillStyle = '#5a3a22'; ctx.fillRect(x - 1, y - 4, 2, 3); ctx.fillRect(x - 1, y - 11, 2, 2);
+      ctx.fillStyle = look.snow > 0.4 ? '#eef3fa' : '#8a5a32'; ctx.fillRect(x - 3, y - 19, 6, 2); ctx.fillRect(x - 2, y - 20, 4, 1);
+      s.ang = (s.ang || 0) + dt * (0.1 + weather.wind * 2.2);
+      const hy = y - 17;
+      for (let i = 0; i < 4; i++) {
+        const a = s.ang + i * Math.PI / 2, ca = Math.cos(a), sa = Math.sin(a);
+        ctx.fillStyle = '#5a3a22'; pline(x, hy, x + ca * 12, hy + sa * 12);
+        ctx.fillStyle = '#efe7d4'; pline(x + ca * 4 - sa * 2, hy + sa * 4 + ca * 2, x + ca * 12 - sa * 2, hy + sa * 12 + ca * 2);
+      }
+      ctx.fillStyle = '#3a2a1a'; ctx.fillRect(x - 1, hy - 1, 2, 2);
+    } else if (s.kind === 'watermill' || s.kind === 'hydro') {
+      const wx = Math.round(sxOf((s.col + 1) * T + 2, camX)), wy = surf[s.col] * T - camY - 5, hx0 = Math.round(sxOf((s.col - 4) * T, camX)), hy = groundY(s.col - 2) - camY;
+      if (s.kind === 'watermill') { // młyn z kołem wodnym na potoku
+        for (let k = 0; k < 9; k++) { ctx.fillStyle = k % 2 ? '#8a5a32' : '#9a663a'; ctx.fillRect(hx0, hy - 1 - k, 13, 1); }
+        for (let k = 0; k < 5; k++) { ctx.fillStyle = look.snow > 0.4 && k >= 2 ? '#eef3fa' : k % 2 ? '#7a3a2a' : '#8a4632'; ctx.fillRect(hx0 - 1 + Math.round(k * 1.5), hy - 10 - k, 15 - k * 3, 1); }
+        ctx.fillStyle = night ? '#ffcf6a' : '#3a2a20'; ctx.fillRect(hx0 + 3, hy - 6, 2, 2);
+        s.ang = (s.ang || 0) + dt * weather.flow * (look.ice > 0.5 ? 0.2 : 1.6);
+        ctx.fillStyle = '#6a4a2a'; ctx.fillRect(hx0 + 13, wy, Math.max(0, wx - hx0 - 13), 1);
+        ctx.fillStyle = '#5a3a20'; ring(wx, wy, 5);
+        for (let i = 0; i < 4; i++) { const a = s.ang + i * Math.PI / 4; pline(wx - Math.cos(a) * 5, wy - Math.sin(a) * 5, wx + Math.cos(a) * 5, wy + Math.sin(a) * 5); }
+        ctx.fillStyle = '#7a5030'; for (let i = 0; i < 8; i++) { const a = s.ang + i * Math.PI / 4; ctx.fillRect(Math.round(wx + Math.cos(a) * 6), Math.round(wy + Math.sin(a) * 6), 1, 1); }
+        if (weather.flow > 0.2 && look.ice < 0.5) { ctx.fillStyle = 'rgba(230,245,255,0.8)'; for (let i = 0; i < 3; i++) ctx.fillRect(wx - 4 + ((Math.floor(t * 10) + i * 3) % 9), wy + 5 - (i % 2), 1, 1); }
+      } else { // tama, zbiornik i elektrownia wodna
+        const dx = Math.round(sxOf((s.col + 1) * T, camX)), top = Math.min(surf[wrapC(s.col + 3)], surf[wrapC(s.col + 2)]) * T - camY - 6, bot = surf[s.col] * T - camY;
+        ctx.fillStyle = look.ice > 0.5 ? 'rgba(210,228,244,0.95)' : 'rgba(54,112,184,0.85)';
+        for (let k = 1; k <= 9; k++) { const cc = wrapC(s.col + 1 + k), gy = surf[cc] * T - camY; if (gy > top + 1) ctx.fillRect(Math.round(sxOf(cc * T, camX)), top + 1, T, gy - top - 1); }
+        ctx.fillStyle = '#a4a4a8'; ctx.fillRect(dx, top, 4, bot - top); ctx.fillStyle = '#8a8a90'; ctx.fillRect(dx, top, 4, 1);
+        if (weather.flow > 0.15 && look.ice < 0.5) { ctx.fillStyle = 'rgba(200,230,255,0.85)'; ctx.fillRect(dx - 1, top + 2, 1, Math.max(0, bot - top - 2)); ctx.fillStyle = '#ffffff'; ctx.fillRect(dx - 2 + (Math.floor(t * 9) % 3), bot - 1, 1, 1); }
+        ctx.fillStyle = '#b4b4b8'; ctx.fillRect(hx0, hy - 10, 14, 10); ctx.fillStyle = look.snow > 0.4 ? '#eef3fa' : '#7a7a80'; ctx.fillRect(hx0 - 1, hy - 11, 16, 1);
+        ctx.fillStyle = night ? '#fff0b0' : '#2a3a5a'; for (let i = 0; i < 3; i++) ctx.fillRect(hx0 + 2 + i * 4, hy - 7, 2, 3);
+        ctx.fillStyle = '#5a5a62'; ctx.fillRect(hx0 + 5, hy - 3, 3, 3);
+      }
+    } else if (s.kind === 'turbine') { // elektrownia wiatrowa
+      ctx.fillStyle = '#e6e9ee'; ctx.fillRect(x, y - 30, 2, 30); ctx.fillStyle = '#c4c9d0'; ctx.fillRect(x + 1, y - 30, 1, 30);
+      ctx.fillStyle = '#d8dce2'; ctx.fillRect(x - 1, y - 32, 5, 2);
+      s.ang = (s.ang || 0) + dt * weather.wind * 3;
+      ctx.fillStyle = '#f4f6f8'; for (let i = 0; i < 3; i++) { const a = s.ang + i * 2.094; pline(x + 1, y - 31, x + 1 + Math.cos(a) * 13, y - 31 + Math.sin(a) * 13); }
+      if (night && Math.floor(t) % 2) { ctx.fillStyle = '#ff4040'; ctx.fillRect(x + 1, y - 33, 1, 1); }
+    } else if (s.kind === 'lamp') { // latarnia
+      ctx.fillStyle = '#44444c'; ctx.fillRect(x, y - 10, 1, 10); ctx.fillRect(x, y - 10, 3, 1);
+      ctx.fillStyle = pw && night ? '#fff4c0' : '#6a6a60'; ctx.fillRect(x + 2, y - 9, 1, 1);
+    }
+  }
+  function drawHut(u, camX, camY, night, t) {
     const x0 = sxOf(u.col * T - 6, camX), y0 = groundY(u.col) - camY;
     if (x0 < -20 || x0 > VW + 20) return;
-    if (u.stone && !u.ruin) { // kamienny dom z czerwonym dachem i kominem
-      for (let y = 0; y < 8; y++) for (let x = 0; x < 16; x++) { const hv = hash(u.col * 31 + x, y); ctx.fillStyle = (x + (y % 2) * 2) % 4 === 0 ? '#6e6e74' : hv < 0.5 ? '#9a9aa2' : '#8a8a92'; ctx.fillRect(x0 + x, y0 - 1 - y, 1, 1); }
+    if (u.stone && !u.ruin) { // kamienny dom (z piętrem: kamienica) z czerwonym dachem i kominem
+      const up = u.big ? 1 : u.rebuild != null ? u.rebuild : 0, hh = 8 + Math.round(7 * up), lit = night ? (powerOn() ? '#fff2c4' : '#ffd47a') : '#2a2a38';
+      for (let y = 0; y < hh; y++) for (let x = 0; x < 16; x++) { const hv = hash(u.col * 31 + x, y); ctx.fillStyle = (x + (y % 2) * 2) % 4 === 0 ? '#6e6e74' : hv < 0.5 ? '#9a9aa2' : '#8a8a92'; ctx.fillRect(x0 + x, y0 - 1 - y, 1, 1); }
       ctx.fillStyle = '#3a2618'; ctx.fillRect(x0 + 6, y0 - 6, 4, 5);
-      ctx.fillStyle = night ? '#ffd47a' : '#2a2a38'; ctx.fillRect(x0 + 12, y0 - 6, 2, 2); ctx.fillRect(x0 + 2, y0 - 6, 2, 2);
-      for (let k = 0; k < 6; k++) { const w = 20 - k * 3; ctx.fillStyle = k % 2 ? '#a0402c' : '#b84a32'; ctx.fillRect(x0 + 8 - w / 2, y0 - 9 - k, w, 1); }
-      ctx.fillStyle = '#7a7a80'; ctx.fillRect(x0 + 12, y0 - 15, 2, 4);
+      ctx.fillStyle = lit; ctx.fillRect(x0 + 12, y0 - 6, 2, 2); ctx.fillRect(x0 + 2, y0 - 6, 2, 2);
+      if (hh >= 13) { ctx.fillStyle = '#5a4030'; ctx.fillRect(x0 - 1, y0 - 9, 18, 1); ctx.fillStyle = lit; ctx.fillRect(x0 + 2, y0 - 13, 2, 2); ctx.fillRect(x0 + 7, y0 - 13, 2, 2); ctx.fillRect(x0 + 12, y0 - 13, 2, 2); }
+      if (u.rebuild != null && !u.big) { ctx.fillStyle = '#6a4a2a'; ctx.fillRect(x0 - 2, y0 - hh - 4, 1, hh + 4); ctx.fillRect(x0 + 17, y0 - hh - 4, 1, hh + 4); ctx.fillRect(x0 - 2, y0 - hh - 4, 20, 1); return; }
+      for (let k = 0; k < 6; k++) { const w = 20 - k * 3; ctx.fillStyle = look.snow > 0.4 && k >= 3 ? '#eef3fa' : k % 2 ? '#a0402c' : '#b84a32'; ctx.fillRect(x0 + 8 - w / 2, y0 - 1 - hh - k, w, 1); }
+      ctx.fillStyle = '#7a7a80'; ctx.fillRect(x0 + 12, y0 - hh - 7, 2, 4);
+      if (night || season === 3) smoke(x0 + 12, y0 - hh - 9, t, u.col);
       return;
     }
     if (u.rebuild != null) { // przebudowa: rusztowanie
@@ -716,7 +1186,7 @@
         ctx.fillStyle = y % 2 ? '#8a5a32' : '#a06a3c'; ctx.fillRect(x0, yy, 16, 1);
         if (y < 5) { ctx.fillStyle = '#2a1a10'; ctx.fillRect(x0 + 6, yy, 4, 1); }
         if (y >= 3 && y < 5) { ctx.fillStyle = night ? '#ffcf6a' : '#3a2a20'; ctx.fillRect(x0 + 12, yy, 2, 1); }
-      } else { const k = y - 7, w = 20 - k * 3; ctx.fillStyle = (k + u.col) % 2 ? '#c8a050' : '#b48a40'; ctx.fillRect(x0 + 8 - w / 2, yy, w, 1); }
+      } else { const k = y - 7, w = 20 - k * 3; ctx.fillStyle = look.snow > 0.4 && k >= 3 ? '#eef3fa' : (k + u.col) % 2 ? '#c8a050' : '#b48a40'; ctx.fillRect(x0 + 8 - w / 2, yy, w, 1); }
     }
     if (u.progress < 1) { ctx.fillStyle = '#6a4a2a'; ctx.fillRect(x0 - 1, y0 - 14, 1, 14); ctx.fillRect(x0 + 16, y0 - 14, 1, 14); }
   }
@@ -732,9 +1202,9 @@
     for (const fl of c.fields) {
       const x = sxOf(fl.col * T - 3, camX), y = groundY(fl.col) - camY;
       if (x < -12 || x > VW + 12) continue;
-      ctx.fillStyle = '#6a4a2c'; ctx.fillRect(x, y - 1, 9, 1);              // zaorana ziemia
+      ctx.fillStyle = look.snow > 0.5 ? '#dfe6ee' : '#6a4a2c'; ctx.fillRect(x, y - 1, 9, 1);              // zaorana ziemia
       if (!fl.planted) continue;
-      const k = Math.min(1, (nowS() - fl.planted) / CROP_GROW_S), hgt = 1 + Math.round(k * 3);
+      const k = fl.g || 0, hgt = 1 + Math.round(k * 3);
       ctx.fillStyle = k < 0.7 ? '#5aa040' : k < 1 ? '#a8b040' : '#e0c050';
       for (let i = 0; i < 9; i += 2) { const sw = Math.sin(t * 1.5 + i + fl.col) > 0.6 ? 1 : 0; ctx.fillRect(x + i + (hgt > 2 ? sw : 0), y - 1 - hgt, 1, hgt); }
     }
@@ -761,7 +1231,7 @@
     const x = Math.round(sxOf(p.x, camX)), y = Math.round(p.y - camY);
     if (x < -10 || x > VW + 10) return;
     const H = p.child ? 5 : 7, walking = p.route.length > 0, f = Math.floor(p.frame) % 2;
-    const sleeping = p.state === 'rest' && (H0 >= 22 || H0 < 5.5);
+    const sh = solar(H0), sleeping = p.state === 'rest' && (sh >= 22 || sh < 5.5);
     if (sleeping) {
       ctx.fillStyle = p.cloth; ctx.fillRect(x - 2, y - 2, 5, 2); ctx.fillStyle = p.skin; ctx.fillRect(x + 3 * p.face, y - 2, 2, 2);
       if (Math.floor(t + p.sitAng) % 4 === 0) { ctx.fillStyle = 'rgba(255,255,255,0.7)'; ctx.fillRect(x + 2, y - 6 - Math.floor(t * 2) % 3, 1, 1); }
@@ -789,12 +1259,19 @@
     light.fill(0);
     const q = [];
     for (let c = 0; c < TW; c++) {
-      const sun = Math.max(sunAt(hourAtX(c * T)), 0.1);
+      const sun = Math.max(sunAt(hourAtX(c * T)) * (1 - 0.35 * cellAt(c * T)[0]), 0.1);
       for (let y = 0; y < TH; y++) { const i = y * TW + c, v = tile[i]; if (!wall[i] || (y < surf[c] && v !== WATER)) { light[i] = sun; q.push(i); } else if (v === WATER) { light[i] = sun * 0.8; q.push(i); } }
     }
     const src = (c, y, l) => { const i = y * TW + wrapC(c); if (y >= 0 && y < TH && l > light[i]) { light[i] = l; q.push(i); } };
     for (let i = 0; i < tile.length; i++) if (tile[i] === TORCH) src(i % TW, (i / TW) | 0, 1);
-    for (const c of camps) { if (c.fireLit) src(c.col, surf[c.col] - 1, 1); for (const u of c.huts) if (u.progress >= 1 && !u.ruin) src(u.col + 1, surf[u.col] - 2, 0.6); }
+    const pw = powerOn();
+    for (const c of camps) { if (c.fireLit) src(c.col, surf[c.col] - 1, 1); for (const u of c.huts) if (u.progress >= 1 && !u.ruin) src(u.col + 1, surf[u.col] - 2, pw ? 0.8 : 0.6); }
+    for (const s of builds) {
+      if (!done(s)) continue;
+      if (s.kind === 'lamp' && pw) src(s.col, surf[s.col] - 3, 1);
+      if (s.kind === 'forge' && s.who && s.who.state === 'smelting') src(s.col - 1, surf[s.col] - 1, 0.8);
+      if (s.kind === 'hydro') src(s.col - 2, surf[wrapC(s.col - 2)] - 2, 0.7);
+    }
     while (q.length) {
       const i = q.pop(), x = i % TW, y = (i / TW) | 0, nl = light[i] - (SOLID.has(tile[i]) ? 0.22 : 0.075);
       if (nl <= 0.02) continue;
@@ -849,8 +1326,10 @@
         else if (tileData[so + 3] > 0) { cr = tileData[so]; cg = tileData[so + 1]; cb = tileData[so + 2]; }
         else if (wall[ti]) { cr = 40; cg = 28; cb = 20; }
         else { // powietrze nad lądem: cienka, półprzezroczysta atmosfera
-          const [top, bot] = skyColors(h); const c = mixc(top, bot, 0.6);
-          d[o] = c[0]; d[o + 1] = c[1]; d[o + 2] = c[2]; d[o + 3] = Math.round(255 * (0.18 + 0.32 * sun)); continue;
+          const [top, bot] = skyColors(h); let c = mixc(top, bot, 0.6);
+          const cl = row < ROW_TOP + 10 ? cellAt(wx)[0] : 0;   // chmury wysoko nad ziemią
+          if (cl > 0.05) c = mixc(c, [230, 234, 242], cl * 0.8);
+          d[o] = c[0]; d[o + 1] = c[1]; d[o + 2] = c[2]; d[o + 3] = Math.round(255 * Math.min(1, 0.18 + 0.32 * sun + cl * 0.5)); continue;
         }
         const l = Math.max(light[ti], 0.06);
         cr *= l; cg *= l; cb *= l;
@@ -878,9 +1357,29 @@
 
   // ---------- pętla ----------
   const savedAt = loadWorld();
+  if (Q.has('demo')) { // test: od razu wszystkie odkrycia i budowle w pierwszej osadzie (bez zapisu)
+    const c = camps[0], t0 = nowS() - 30 * 86400; worldBorn = t0;
+    for (const d of DEVS) dev[d.id] = t0;
+    for (const o of HUT_OFFSETS) c.huts.push({ col: wrapC(c.col + o), progress: 1 });
+    c.huts.forEach((u, i) => { u.stone = i > 0; u.big = i > 1; });
+    for (let i = 0; i < 20; i++) newPerson(c.col * T + rint(-40, 120), false, c.id, CHILD_GROW_S + rnd() * 10 * 86400);
+    c.stock = { wood: 30, food: 20, stone: 20, ore: 6, metal: 8 }; c.metalMade = 5;
+    extendDig(c); extendDig(c);
+    for (const d of c.dig.plan) { set(d.c, d.r, d.ladder ? LADDER : AIR); wall[d.r * TW + d.c] = 1; }
+    c.dig.idx = c.dig.plan.length;
+    const mk = (kind, col, extra) => builds.push({ kind, col, owner: c.id, progress: 1, ...extra });
+    mk('mine', c.dig.shaftCol);
+    for (const [kind, a, b] of [['forge', 48, 110], ['windmill', 50, 110], ['turbine', 56, 130]]) { const col = freeSite(c, BUILD[kind].w, a, b); if (col != null) { clearTrees(col, BUILD[kind].w); mk(kind, col); } }
+    LAMP_OFFSETS.forEach((o) => mk('lamp', wrapC(c.col + o)));
+    if (creek) { clearTrees(creek.mill, 4); mk(Q.get('demo') === 'mlyn' ? 'watermill' : 'hydro', creek.mill); }
+    for (const sp of spans) { const n = spanLen(sp); for (let k = 1; k <= n; k++) set(sp.a + k, sp.row, BRIDGE); mk('bridge', sp.a, { a: sp.a, b: sp.b, row: sp.row, L: n, R: 0, acc: 0 }); }
+    for (let i = 0; i < 5; i++) c.fields.push({ col: wrapC(c.col + FIELD_OFFSETS[i]), planted: nowS(), g: 0.3 + i * 0.15, worker: null });
+    c.totem = { col: wrapC(c.col + TOTEM_OFFSET), progress: 1 };
+  }
   if (savedAt) {
     // nadrabianie czasu, gdy aplikacja była zamknięta (maks. 3 doby, krok 2 s)
-    const away = Math.min(3 * 86400, Math.max(0, (Date.now() - savedAt) / 1000));
+    const maxAway = Q.has('nieobecnosc') ? Math.max(3, Number(Q.get('nieobecnosc')) / 24) * 86400 : 3 * 86400;   // test: dłuższe nadrabianie
+    const away = Math.min(maxAway, Math.max(0, (Date.now() - savedAt) / 1000));
     simNow = Date.now() - away * 1000;
     const t0 = performance.now();
     catchingUp = true;
@@ -890,6 +1389,13 @@
     if (missed.length) momentQueue.push({ ...missed[missed.length - 1], recap: missed.length });
     simNow = Date.now();
     console.log('nadrobiono', Math.round(away / 60), 'min w', Math.round(performance.now() - t0), 'ms');
+    if (Q.has('nieobecnosc')) console.log('STAN', JSON.stringify({ dzien: Math.floor((nowS() - worldBorn) / 86400) + 1, pora: SEASONS[season], epoka: eraName(), ludzi: people.length, osady: camps.map((c) => ({ id: c.id, n: residents(c).length, chaty: c.huts.map((u) => (u.big ? 'P' : u.stone ? 'K' : u.ruin ? 'R' : 'D') + (u.progress < 1 ? '?' : '')).join(''), zapasy: c.stock, poziomy: c.dig.levels, kopane: c.dig.idx + '/' + c.dig.plan.length, metalu: c.metalMade, praca: c.buildJob ? (c.buildJob.struct ? c.buildJob.struct.kind : c.buildJob.storey ? 'pietro' : c.buildJob.rebuild ? 'kamien' : 'chata') : '-' })), budowle: builds.map((b) => b.kind + '@' + b.col + (b.progress < 1 ? ':' + b.progress.toFixed(2) : '')), drzew: trees.filter((t) => !t.felled).length + '/' + TREES0, odkrycia: Object.keys(dev) }));
+  }
+  updateSeason(nowS());
+  if (Q.has('pogoda')) { // test: chmura nad kamerą (burza | deszcz)
+    const k = Q.get('pogoda');
+    weather.cells = [{ x: wrapX(camX + VW / 2), w: 120 * T, str: k === 'burza' ? 1 : 0.7, storm: k === 'burza', age: 2000, life: 1e12 }];
+    weather.wind = weather.windT = 0.6; weather.nextCell = 1e15; weather.nextWind = 1e15;
   }
   paintAll(); computeLight();
   setInterval(saveWorld, 30000);
@@ -912,11 +1418,12 @@
   function autoCamera(dt) {
     const now = performance.now() / 1000;
     if (now > autoUntil) {
-      const busy = people.filter((p) => ['chopping', 'picking', 'digging', 'building', 'migrate'].includes(p.state));
+      const busy = people.filter((p) => ['chopping', 'picking', 'digging', 'building', 'migrate', 'smelting'].includes(p.state));
       const live = camps.filter((c) => c.settled && !c.abandoned);
       const r = Math.random();
       autoTarget = busy.length && r < 0.4 ? busy[Math.floor(Math.random() * busy.length)] : null;
-      autoCamp = !autoTarget && live.length > 1 && r < 0.7 ? live[Math.floor(Math.random() * live.length)] : camps[0];
+      const sights = builds.filter((s) => done(s) && s.kind !== 'lamp');
+      autoCamp = !autoTarget && live.length > 1 && r < 0.65 ? live[Math.floor(Math.random() * live.length)] : !autoTarget && sights.length && r < 0.8 ? { col: sights[Math.floor(Math.random() * sights.length)].col } : camps[0];
       autoUntil = now + (autoTarget ? 90 : 180);
     }
     const want = (autoTarget ? autoTarget.x : (autoCamp || camps[0]).col * T) - VW * (autoTarget ? 0.5 : 0.55);
@@ -944,6 +1451,7 @@
     lastDraw = now;
     const dt = step(now) / SPEED;
     const t = now / 1000;
+    if (needRepaint) { needRepaint = false; paintAll(); }
     paintDirty();
     if (IS_WIDGET) {
       planetTimer -= dt;
@@ -961,8 +1469,11 @@
     drawSky(camX, camY, t);
     blitWrapped(tileCv, WPX, 1, camX, camY);
     drawWater(camX, camY, t);
-    const campNight = H0 >= 19.5 || H0 < 6;
-    for (const c of camps) { drawFields(c, camX, camY, t); for (const u of c.huts) drawHut(u, camX, camY, campNight); drawTotem(c, camX, camY); if (c.fireLit) drawFire(c, camX, camY, t, campNight); drawBoat(c, camX, camY, t); }
+    drawCreek(camX, camY, t);
+    const campSol = solar(H0), campNight = campSol >= 19.5 || campSol < 6;
+    drawWires(camX, camY);
+    for (const s of builds) drawBuild(s, camX, camY, t, campNight, dt);
+    for (const c of camps) { drawFields(c, camX, camY, t); drawStock(c, camX, camY); for (const u of c.huts) drawHut(u, camX, camY, campNight, t); drawTotem(c, camX, camY); drawSnowman(c, camX, camY); if (c.fireLit) drawFire(c, camX, camY, t, campNight); drawBoat(c, camX, camY, t); }
     for (const p of people) drawPerson(p, camX, camY, t);
     lightTimer -= dt;
     if (lightTimer <= 0) { computeLight(); lightTimer = 0.5; }
@@ -986,13 +1497,24 @@
         ctx.globalCompositeOperation = 'source-over';
       }
     }
+    if (sunCamp < 0.9 && powerOn()) for (const s of builds) { // latarnie
+      if (s.kind !== 'lamp' || !done(s)) continue;
+      const lx = sxOf(s.col * T + 2, camX), ly = groundY(s.col) - 9 - camY;
+      if (lx < -30 || lx > VW + 30) continue;
+      ctx.globalCompositeOperation = 'lighter';
+      const g = ctx.createRadialGradient(lx, ly, 0, lx, ly, 22); g.addColorStop(0, `rgba(255,240,190,${0.3 * (1 - sunCamp)})`); g.addColorStop(1, 'rgba(255,240,190,0)');
+      ctx.fillStyle = g; ctx.fillRect(lx - 22, ly - 22, 44, 44);
+      ctx.globalCompositeOperation = 'source-over';
+    }
+    drawWeather(camX, camY, dt);
     planetTimer -= dt;
     if (showPlanet && planetTimer <= 0) { drawPlanet(camX); planetTimer = 0.25; }
     const hh = Math.floor(H0), mm = Math.floor((H0 - hh) * 60);
-    if (IS_WALL) { const el = document.getElementById('cap'); const nc = camps.filter((c) => c.settled && !c.abandoned).length; el.textContent = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} · mieszkańców: ${people.length}${nc > 1 ? ' · osad: ' + nc : ''}`; return; }
-    document.getElementById('hud').innerHTML = `Terrarium <span>(makieta)</span> · w obozie ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} · mieszkańców: <span>${people.length}</span> (starszych: ${people.filter(isElder).length}, dzieci: ${people.filter((p) => p.child).length}) · osad: <span>${camps.filter((c) => c.settled && !c.abandoned).length}</span> · chat: <span>${camps.reduce((n, c) => n + c.huts.filter((u) => u.progress >= 1 && !u.ruin).length, 0)}</span> · grobów: <span>${camps.reduce((n, c) => n + c.graves, 0)}</span> · dzień <span>${Math.floor((nowS() - (worldBorn || nowS())) / 86400) + 1}</span><br><small>← → lub przeciąganie: przesuwanie · Spacja: obóz · P: planetka</small>`;
+    if (IS_WALL) { const el = document.getElementById('cap'); const nc = camps.filter((c) => c.settled && !c.abandoned).length; el.textContent = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} · ${SEASONS[season]} · ${eraName()} · mieszkańców: ${people.length}${nc > 1 ? ' · osad: ' + nc : ''}`; return; }
+    const sum = (k) => camps.reduce((n, c) => n + (c.stock[k] || 0), 0), wd = (nowS() - (worldBorn || nowS())) / 86400;
+    document.getElementById('hud').innerHTML = `Terrarium · <span>${SEASONS[season]}</span>, rok ${Math.floor(wd / YEAR_DAYS) + 1} · <span>${eraName()}</span> · wiatr ${Math.round(weather.wind * 100)}%${precipAt(camX + VW / 2) > 0.1 ? (snowsAt(camX + VW / 2) ? ' · śnieg' : ' · deszcz') : ''} · zapasy: drewno ${sum('wood')}, jedzenie ${sum('food')}, kamień ${sum('stone')}, ruda ${sum('ore')}, metal ${sum('metal')}${powerOn() ? ' · <span>prąd</span>' : ''}<br>w obozie ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} · mieszkańców: <span>${people.length}</span> (starszych: ${people.filter(isElder).length}, dzieci: ${people.filter((p) => p.child).length}) · osad: <span>${camps.filter((c) => c.settled && !c.abandoned).length}</span> · chat: <span>${camps.reduce((n, c) => n + c.huts.filter((u) => u.progress >= 1 && !u.ruin).length, 0)}</span> · grobów: <span>${camps.reduce((n, c) => n + c.graves, 0)}</span> · dzień <span>${Math.floor((nowS() - (worldBorn || nowS())) / 86400) + 1}</span><br><small>← → lub przeciąganie: przesuwanie · Spacja: obóz · P: planetka</small>`;
   }
   document.querySelectorAll('#wbtn button').forEach((b) => b.addEventListener('click', () => window.terra && window.terra.widgetAction(b.dataset.a)));
   requestAnimationFrame(frame);
-  window.__ter = { save: saveWorld, people, camps, dev, moments, moment, setCam: (c) => { camX = wrapX(c * T - VW / 2); } };
+  window.__ter = { save: saveWorld, people, camps, builds, weather, spans, creek, dev, moments, moment, look: () => ({ season, yearPos, look }), setCam: (c) => { camX = wrapX(c * T - VW / 2); } };
 })();
