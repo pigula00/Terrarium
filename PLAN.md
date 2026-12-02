@@ -22,7 +22,7 @@ Zasady:
 
 ## Etapy
 - [x] 0. Porządki: nowy projekt, git, plan
-- [ ] 1. Makieta: pierścień z krainami, płaski widok z zawijaniem, planetka, dzień/noc, kilka istot
+- [x] 1. Makieta: pierścień z krainami, płaski widok z zawijaniem, planetka, dzień/noc, kilka istot
 - [ ] 2. Życie obozu: zbieranie, rąbanie, kopanie, chaty, ścieżki, narodziny (trwałe, z zapisem)
 - [ ] 3. Tapeta i widżet w aplikacji (moduły `main/wallpaper.js`, `main/win32.js` już są)
 - [ ] 4. Upływ pokoleń: dzieci, starość, groby, nowe osady, spotkania plemion

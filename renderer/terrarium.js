@@ -1,212 +1,236 @@
 ﻿// ============================================================
-//  Akwarium â€“ prototyp: dolina w przekroju (pixel art, widok z boku).
-//  Istoty chodzÄ…, rÄ…biÄ… drzewa, zbierajÄ… jagody, kopiÄ… korytarze,
-//  budujÄ… chaty i wydeptujÄ… Ĺ›cieĹĽki. DzieĹ„ i noc wedĹ‚ug zegara.
-//  Parametry adresu: ?godzina=21.5 (wymuĹ› porÄ™), ?szybko=20 (przyspiesz), ?ziarno=7
+//  Terrarium – makieta.
+//  Świat to pas kafelków zawinięty w pierścień (koniec łączy się z początkiem).
+//  Widok płaski: wycinek w pixel arcie, kamera przesuwa się z zawijaniem.
+//  Widok planetki: cały pas zwinięty w koło (podgląd widżetu).
+//  Pora dnia zależy od miejsca na pierścieniu; w obozie jest twoja godzina.
+//  Adres: ?godzina=21.5  ?szybko=20  ?ziarno=7  ?kamera=300 (kolumna)  ?planetka=0
+//  Klawisze: ← → przesuwanie, Spacja – wróć do obozu, P – planetka.
 // ============================================================
 (() => {
-  const PW = 640, PH = 360, T = 4, TW = PW / T, TH = PH / T;
+  // ---------- ustawienia ----------
+  const T = 4;                     // piksele grafiki na kafelek
+  const SCALE = 3;                 // powiększenie pikseli na ekranie (12 px ekranu na kafelek)
+  const TW = 600, TH = 140;        // rozmiar świata w kafelkach
+  const WPX = TW * T, HPX = TH * T;
   const Q = new URLSearchParams(location.search);
   const FORCE_HOUR = Q.has('godzina') ? Number(Q.get('godzina')) : null;
   const SPEED = Number(Q.get('szybko') || 1);
   const SEED = Number(Q.get('ziarno') || 20261202);
+  let showPlanet = Q.get('planetka') !== '0';
 
   const cv = document.getElementById('c');
-  cv.width = PW; cv.height = PH;
   const ctx = cv.getContext('2d');
-  ctx.imageSmoothingEnabled = false;
+  let VW = 0, VH = 0;
+  function resize() {
+    VW = Math.ceil(innerWidth / SCALE); VH = Math.ceil(innerHeight / SCALE);
+    cv.width = VW; cv.height = VH; ctx.imageSmoothingEnabled = false;
+  }
+  addEventListener('resize', resize); resize();
 
-  // ---------- losowoĹ›Ä‡ i szum ----------
+  // ---------- losowość, szum ----------
   let rs = SEED >>> 0;
   const rnd = () => { rs = (rs + 0x6D2B79F5) >>> 0; let t = rs; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
   const rint = (a, b) => a + Math.floor(rnd() * (b - a + 1));
   const hash = (x, y) => { let h = (x * 374761393 + y * 668265263 + SEED) | 0; h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
-  const vnoise = (x, s = 0) => { const i = Math.floor(x), f = x - i, u = f * f * (3 - 2 * f); return hash(i, s) * (1 - u) + hash(i + 1, s) * u; };
   const vnoise2 = (x, y) => {
     const i = Math.floor(x), j = Math.floor(y), fx = x - i, fy = y - j, u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy);
-    const a = hash(i, j), b = hash(i + 1, j), c = hash(i, j + 1), d = hash(i + 1, j + 1);
-    return (a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + d * u) * v;
+    return (hash(i, j) * (1 - u) + hash(i + 1, j) * u) * (1 - v) + (hash(i, j + 1) * (1 - u) + hash(i + 1, j + 1) * u) * v;
   };
+  // szum okresowy wzdłuż pierścienia (bez szwu w miejscu połączenia)
+  const ringNoise = (x, wave, s) => { const a = 2 * Math.PI * x / TW, R = TW / (2 * Math.PI * wave); return vnoise2(R * Math.cos(a) + s * 37.1, R * Math.sin(a) + s * 19.7); };
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const lerp = (a, b, t) => a + (b - a) * t;
   const sm = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+  const wrapC = (c) => ((c % TW) + TW) % TW;                      // kolumna z zawijaniem
+  const wrapX = (x) => ((x % WPX) + WPX) % WPX;                     // piksel z zawijaniem
+  const dWrap = (a, b) => { let d = (b - a) % WPX; if (d > WPX / 2) d -= WPX; if (d < -WPX / 2) d += WPX; return d; }; // najkrótsza droga a→b
 
   // ---------- kafelki ----------
-  const AIR = 0, DIRT = 1, GRASS = 2, STONE = 3, WATER = 4, SAND = 5, TRUNK = 6, LEAF = 7, PATH = 8, ORE = 10, LADDER = 11, BUSH = 12, TORCH = 13;
+  const AIR = 0, DIRT = 1, GRASS = 2, STONE = 3, WATER = 4, SAND = 5, TRUNK = 6, LEAF = 7, PATH = 8, SNOW = 9, ORE = 10, LADDER = 11, BUSH = 12, TORCH = 13, CACTUS = 14, PINE = 15;
+  const SOLID = new Set([DIRT, GRASS, STONE, SAND, PATH, ORE, SNOW]);
   const tile = new Uint8Array(TW * TH);
-  const wall = new Uint8Array(TW * TH);       // tĹ‚o podziemia (Ĺ›ciana jaskini)
-  const surf = new Int16Array(TW);            // pierwszy wiersz gruntu w kolumnie
-  const traffic = new Float32Array(TW);       // wydeptywanie Ĺ›cieĹĽek
-  const at = (x, y) => (x < 0 || x >= TW || y < 0 || y >= TH ? STONE : tile[y * TW + x]);
-  const set = (x, y, v) => { if (x >= 0 && x < TW && y >= 0 && y < TH) { tile[y * TW + x] = v; dirty = true; } };
-  const SOLID = new Set([DIRT, GRASS, STONE, SAND, PATH, ORE]);
-  let dirty = true;
+  const wall = new Uint8Array(TW * TH);
+  const surf = new Int16Array(TW);
+  const biomeOf = new Uint8Array(TW);
+  const traffic = new Float32Array(TW);
+  const at = (x, y) => (y < 0 ? AIR : y >= TH ? STONE : tile[y * TW + wrapC(x)]);
+  const dirtyTiles = new Set();
+  const set = (x, y, v) => { if (y < 0 || y >= TH) return; x = wrapC(x); tile[y * TW + x] = v; dirtyTiles.add(y * TW + x); };
 
-  // ---------- generowanie doliny ----------
-  const camp = { col: 52 };
-  for (let x = 0; x < TW; x++) surf[x] = Math.round(40 + 9 * (vnoise(x / 34, 1) - 0.5) * 2 + 3 * (vnoise(x / 9, 2) - 0.5) * 2);
-  // pĹ‚askie miejsce na obozowisko
-  const campLvl = surf[camp.col];
-  for (let x = camp.col - 12; x <= camp.col + 30; x++) { const k = sm(0, 6, Math.min(x - (camp.col - 12), camp.col + 30 - x)); surf[x] = Math.round(lerp(surf[x], campLvl, k)); }
-  // jeziorko
-  const lakeA = 104, lakeB = 128;
-  for (let x = lakeA; x <= lakeB; x++) surf[x] += Math.round(6 * Math.sin(Math.PI * (x - lakeA) / (lakeB - lakeA)));
-  const lakeLevel = Math.min(surf[lakeA - 1], surf[lakeB + 1]) + 1;
-  for (let x = 0; x < TW; x++) {
-    const s = surf[x], dirtDepth = 6 + Math.round(vnoise(x / 7, 3) * 5);
-    for (let y = s; y < TH; y++) {
-      wall[y * TW + x] = 1;
-      let v = y === s ? GRASS : y < s + dirtDepth ? DIRT : STONE;
-      if (x >= lakeA - 1 && x <= lakeB + 1 && y < s + 2 && s >= lakeLevel) v = SAND;
-      if (v === STONE && y > s + 10 && y < TH - 3 && vnoise2(x / 8, y / 5) > 0.66) v = AIR;   // jaskinie
-      if (v === STONE && hash(x * 3, y * 7) < 0.025) v = ORE;
-      tile[y * TW + x] = v;
-    }
-    for (let y = lakeLevel; y < s; y++) if (x > lakeA - 3 && x < lakeB + 3) tile[y * TW + x] = WATER;
+  // ---------- krainy wzdłuż pierścienia ----------
+  const B = { LAKA: 0, LAS: 1, GORY: 2, PUSTYNIA: 3, MORZE: 4 };
+  const BIOMES = [ // [od kolumny, kraina]
+    [0, B.LAKA], [60, B.LAS], [150, B.LAKA], [190, B.GORY], [265, B.LAS], [310, B.PUSTYNIA], [400, B.LAKA], [430, B.MORZE], [530, B.LAS],
+  ];
+  const biomeAt = (c) => { let b = B.LAKA; for (const [from, k] of BIOMES) if (c >= from) b = k; return b; };
+  // płynna wysokość: każda kraina ma swój poziom i falistość, granice się przenikają
+  const BASE = { [B.LAKA]: [52, 4], [B.LAS]: [50, 6], [B.GORY]: [28, 14], [B.PUSTYNIA]: [55, 5], [B.MORZE]: [76, 3] };
+  const SEA = 58;                  // poziom morza (wiersz)
+  const camp = { col: 25 };
+  for (let c = 0; c < TW; c++) {
+    let h = 0, wsum = 0;
+    for (let d = -14; d <= 14; d++) { const k = biomeAt(wrapC(c + d)), w = 1 - Math.abs(d) / 15; const [b, a] = BASE[k]; h += (b + a * (ringNoise(c, 30, 1) - 0.5) * 2) * w; wsum += w; }
+    biomeOf[c] = biomeAt(c);
+    surf[c] = Math.round(h / wsum + 3 * (ringNoise(c, 7, 2) - 0.5) * 2);
   }
-  // drzewa i krzewy
+  // płaskie miejsce na obóz
+  const campLvl = surf[camp.col];
+  for (let d = -14; d <= 26; d++) { const c = wrapC(camp.col + d), k = sm(0, 6, Math.min(d + 14, 26 - d)); surf[c] = Math.round(lerp(surf[c], campLvl, k)); }
+  // jezioro na łące
+  const lakeA = 160, lakeB = 178;
+  for (let c = lakeA; c <= lakeB; c++) surf[c] += Math.round(5 * Math.sin(Math.PI * (c - lakeA) / (lakeB - lakeA)));
+  const lakeLevel = Math.min(surf[lakeA - 1], surf[lakeB + 1]) + 1;
+
+  for (let c = 0; c < TW; c++) {
+    const s = surf[c], bio = biomeOf[c], dirtDepth = 5 + Math.round(ringNoise(c, 5, 3) * 5);
+    for (let y = s; y < TH; y++) {
+      wall[y * TW + c] = 1;
+      let v = y === s ? GRASS : y < s + dirtDepth ? DIRT : STONE;
+      if (bio === B.PUSTYNIA && y < s + dirtDepth + 2) v = SAND;
+      if (bio === B.MORZE && y < s + 3) v = SAND;
+      if (bio === B.GORY) { if (y < s + 2) v = s < 30 ? SNOW : STONE; else if (y < s + 4 && s < 36) v = STONE; }
+      if (Math.abs(surf[c] - SEA) < 3 && y < s + 2 && (biomeAt(wrapC(c + 10)) === B.MORZE || biomeAt(wrapC(c - 10)) === B.MORZE)) v = SAND; // plaże
+      if (c > lakeA - 2 && c < lakeB + 2 && y < s + 2 && s >= lakeLevel) v = SAND;
+      if (v === STONE && y > s + 9 && y < TH - 3 && vnoise2(c / 8, y / 5) > 0.67) v = AIR;   // jaskinie
+      if (v === STONE && hash(c * 3, y * 7) < 0.022) v = ORE;
+      tile[y * TW + c] = v;
+    }
+    for (let y = SEA; y < s; y++) if (bio === B.MORZE || biomeAt(wrapC(c - 6)) === B.MORZE || biomeAt(wrapC(c + 6)) === B.MORZE) tile[y * TW + c] = WATER;
+    for (let y = lakeLevel; y < s; y++) if (c > lakeA - 3 && c < lakeB + 3) tile[y * TW + c] = WATER;
+  }
+
+  // ---------- rośliny ----------
   const trees = [];
   const plantTree = (c) => {
-    const base = surf[c] - 1, h = rint(5, 9);
+    const pine = biomeOf[c] === B.GORY || (biomeOf[c] === B.LAS && hash(c, 5) < 0.35);
+    const base = surf[c] - 1, h = pine ? rint(6, 11) : rint(5, 9);
     for (let i = 0; i < h; i++) set(c, base - i, TRUNK);
-    const top = base - h + 1, r = rint(2, 3);
-    for (let dx = -r; dx <= r; dx++) for (let dy = -r; dy <= r - 1; dy++) {
+    const top = base - h + 1, r = pine ? 2 : rint(2, 3);
+    if (pine) { for (let k = 0; k < h - 1; k++) { const w = Math.min(3, 1 + Math.floor(k / 2)); for (let dx = -w; dx <= w; dx++) if (at(c + dx, top + k) === AIR) set(c + dx, top + k, PINE); } }
+    else for (let dx = -r; dx <= r; dx++) for (let dy = -r; dy <= r - 1; dy++) {
       if (dx * dx + dy * dy * 1.4 > r * r + 1) continue;
       if (at(c + dx, top + dy) === AIR) set(c + dx, top + dy, LEAF);
     }
-    trees.push({ col: c, base, h, r, hp: 5, top });
+    trees.push({ col: c, base, h, r: pine ? 3 : r, hp: 5, top, pine });
   };
-  const freeForTree = (c) => c > 3 && c < TW - 4 && !(c > lakeA - 4 && c < lakeB + 4) && Math.abs(c - camp.col) > 14 && !(c > camp.col && c < camp.col + 32) && at(c, surf[c]) === GRASS && !trees.some((t) => Math.abs(t.col - c) < 4);
-  for (let c = 4; c < TW - 4; c += rint(4, 8)) if (freeForTree(c)) plantTree(c);
+  const nearCamp = (c) => { const d = dWrap(camp.col * T, c * T) / T; return d > -16 && d < 30; };
+  const okTree = (c) => at(c, surf[c]) === GRASS && at(c, surf[c] - 1) === AIR && !nearCamp(c) && !trees.some((t) => Math.abs(dWrap(t.col * T, c * T)) < 4 * T) && surf[c] < SEA;
+  for (let c = 0; c < TW; c++) {
+    const b = biomeOf[c], p = b === B.LAS ? 0.3 : b === B.LAKA ? 0.06 : b === B.GORY ? 0.12 : 0;
+    if (rnd() < p && okTree(c)) plantTree(c);
+    if (b === B.PUSTYNIA && rnd() < 0.05 && at(c, surf[c]) === SAND) { const h = rint(2, 4); for (let i = 1; i <= h; i++) set(c, surf[c] - i, CACTUS); }
+  }
   const bushes = [];
-  for (let k = 0; k < 14; k++) { const c = rint(5, TW - 6); if (at(c, surf[c]) === GRASS && at(c, surf[c] - 1) === AIR) { set(c, surf[c] - 1, BUSH); bushes.push({ col: c, berries: 3 }); } }
+  for (let k = 0; k < 40; k++) { const c = rint(0, TW - 1); if ((biomeOf[c] === B.LAKA || biomeOf[c] === B.LAS) && at(c, surf[c]) === GRASS && at(c, surf[c] - 1) === AIR && !nearCamp(c)) { set(c, surf[c] - 1, BUSH); bushes.push({ col: c, berries: 3 }); } }
 
-  // ---------- plan kopania: szyb, korytarz, komora ----------
-  const shaftCol = camp.col - 6;
-  const shaftTop = surf[shaftCol];
-  const floorRow = shaftTop + 11;
+  // ---------- plan kopania ----------
+  const shaftCol = wrapC(camp.col - 7), shaftTop = surf[shaftCol], floorRow = shaftTop + 11;
   const digPlan = [];
   for (let r = shaftTop; r < floorRow; r++) digPlan.push({ c: shaftCol, r, ladder: true });
-  for (let c = shaftCol - 1; c >= shaftCol - 22; c--) { digPlan.push({ c, r: floorRow - 1 }); digPlan.push({ c, r: floorRow - 2 }); }
-  for (let c = shaftCol - 22; c >= shaftCol - 28; c--) for (let r = floorRow - 1; r >= floorRow - 4; r--) digPlan.push({ c, r });
-  for (let c = shaftCol + 1; c <= shaftCol + 4; c++) { digPlan.push({ c, r: floorRow - 1 }); digPlan.push({ c, r: floorRow - 2 }); }
+  for (let k = 1; k <= 24; k++) { digPlan.push({ c: wrapC(shaftCol - k), r: floorRow - 1 }); digPlan.push({ c: wrapC(shaftCol - k), r: floorRow - 2 }); }
+  for (let k = 24; k <= 30; k++) for (let r = floorRow - 1; r >= floorRow - 4; r--) digPlan.push({ c: wrapC(shaftCol - k), r });
   let digIdx = 0, digBusy = null;
 
-  // ---------- obĂłz, chaty, zapasy ----------
+  // ---------- obóz ----------
   const stock = { wood: 0, food: 4 };
-  const huts = [];                                         // { col, progress 0..1 }
-  const hutSites = [camp.col + 7, camp.col + 15, camp.col + 23, camp.col - 15, camp.col + 31];
+  const huts = [];
+  const hutSites = [7, 15, 23, -16, 31].map((d) => wrapC(camp.col + d));
   let buildJob = null;
+
+  // ---------- pora dnia (zależna od miejsca na pierścieniu) ----------
+  const start = Date.now();
+  const campHour = () => {
+    if (FORCE_HOUR != null) return (FORCE_HOUR + (Date.now() - start) / 3600000 * SPEED) % 24;
+    const d = new Date(); return (d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600 + (Date.now() - start) / 3600000 * (SPEED - 1)) % 24;
+  };
+  let H0 = campHour();
+  const hourAtX = (x) => ((H0 + dWrap(camp.col * T, x) / WPX * 24) % 24 + 24) % 24;
+  const sunAt = (h) => sm(5.2, 7.2, h) * (1 - sm(18.3, 20.3, h));
 
   // ---------- istoty ----------
   const SKIN = ['#c98a5e', '#a8714c', '#e0a77a', '#8a5a3c', '#d6955f'];
   const CLOTH = ['#5a7d4a', '#7a4a3a', '#4a5f8a', '#8a7a3a', '#6a4a7a', '#3a6a6a', '#9a5a3a'];
-  const groundY = (col) => {
-    col = clamp(col, 0, TW - 1);
-    for (let y = 0; y < TH; y++) { const t = at(col, y); if (SOLID.has(t) || (t === LADDER && y === shaftTop)) return y * T; }
-    return PH;
-  };
+  const groundY = (col) => { col = wrapC(col); for (let y = 0; y < TH; y++) { const t = tile[y * TW + col]; if (SOLID.has(t) || (t === LADDER && y === shaftTop)) return y * T; } return HPX; };
   const people = [];
   const newPerson = (x, child) => people.push({
-    x, y: groundY(Math.floor(x / T)), route: [], state: 'idle', timer: 0, carry: null, face: 1, frame: 0,
+    x: wrapX(x), y: groundY(Math.floor(wrapX(x) / T)), route: [], state: 'idle', timer: 0, carry: null, face: 1, frame: 0,
     skin: SKIN[rint(0, SKIN.length - 1)], cloth: CLOTH[rint(0, CLOTH.length - 1)], hair: rnd() < 0.5 ? '#2a1a12' : '#5a3a22',
     child: !!child, grow: child ? 360 : 0, job: null, sitAng: rnd() * 6.28, speed: 9 + rnd() * 4,
   });
-  for (let i = 0; i < 7; i++) newPerson((camp.col + rint(-6, 6)) * T + 2, false);
+  for (let i = 0; i < 7; i++) newPerson(camp.col * T + rint(-24, 24), false);
   newPerson(camp.col * T + 6, true);
 
-  // ---------- pora dnia ----------
-  const startReal = Date.now();
-  const hourNow = () => {
-    if (FORCE_HOUR != null) return (FORCE_HOUR + (Date.now() - startReal) / 3600000 * SPEED) % 24;
-    const d = new Date(); return (d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600 + (Date.now() - startReal) / 3600000 * (SPEED - 1)) % 24;
-  };
-  const sunlightAt = (h) => sm(5.2, 7.2, h) * (1 - sm(18.3, 20.3, h));
-
-  // ---------- trasy ----------
-  // punkt { x, y?, mode: 'surf' | 'free' } â€“ po powierzchni y wynika z gruntu
+  const shaftX = shaftCol * T + 2;
   const routeTo = (p, tx, ty, under) => {
     const route = [];
-    const inShaftArea = p.y > shaftTop * T + 1;
-    if (inShaftArea) { // najpierw wyjĹ›Ä‡ z podziemi
-      route.push({ x: shaftCol * T + 2, y: p.y, mode: 'free' });
-      route.push({ x: shaftCol * T + 2, y: shaftTop * T, mode: 'free' });
-    }
-    if (under) {
-      route.push({ x: shaftCol * T + 2, mode: 'surf' });
-      route.push({ x: shaftCol * T + 2, y: ty, mode: 'free' });
-      route.push({ x: tx, y: ty, mode: 'free' });
-    } else route.push({ x: tx, mode: 'surf' });
+    if (p.y > shaftTop * T + 1) { route.push({ x: shaftX, y: p.y, mode: 'free' }); route.push({ x: shaftX, y: shaftTop * T, mode: 'free' }); }
+    if (under) { route.push({ x: shaftX, mode: 'surf' }); route.push({ x: shaftX, y: ty, mode: 'free' }); route.push({ x: wrapX(tx), y: ty, mode: 'free' }); }
+    else route.push({ x: wrapX(tx), mode: 'surf' });
     p.route = route;
   };
 
-  // ---------- zadania ----------
-  function pickJob(p, h) {
+  function pickJob(p) {
     if (p.child) { p.state = 'play'; routeTo(p, (camp.col + rint(-8, 10)) * T, 0, false); p.timer = 6 + rnd() * 6; return; }
-    // budowa chaty, gdy jest drewno
-    if (!buildJob && stock.wood >= 6 && huts.length < hutSites.length && huts.filter((u) => u.progress < 1).length === 0) {
-      const col = hutSites[huts.length];
-      buildJob = { col, hut: { col, progress: 0 } }; huts.push(buildJob.hut); stock.wood -= 6;
+    if (!buildJob && stock.wood >= 6 && huts.length < hutSites.length) {
+      const col = hutSites[huts.length]; buildJob = { col, hut: { col, progress: 0 } }; huts.push(buildJob.hut); stock.wood -= 6;
     }
     if (buildJob && !buildJob.who) { buildJob.who = p; p.state = 'build'; routeTo(p, buildJob.col * T + 6, 0, false); return; }
     const r = rnd();
-    if (!digBusy && digIdx < digPlan.length && r < 0.32) {
-      const d = digPlan[digIdx]; digBusy = p; p.job = d;
+    if (!digBusy && digIdx < digPlan.length && r < 0.3) {
+      const d = digPlan[digIdx]; digBusy = p; p.job = d; p.state = 'dig';
       if (d.ladder) routeTo(p, d.c * T + 2, d.r * T, d.r > shaftTop);
-      else { const side = d.c < shaftCol ? 1 : -1; routeTo(p, (d.c + side) * T + 2, floorRow * T, true); }
-      p.state = 'dig'; return;
+      else routeTo(p, (d.c + 1) * T + 2, floorRow * T, true);
+      return;
     }
-    const liveTrees = trees.filter((t) => t.hp > 0);
-    if (r < 0.62 && liveTrees.length) {
-      const t = liveTrees.sort((a, b) => Math.abs(a.col * T - p.x) - Math.abs(b.col * T - p.x))[rint(0, Math.min(2, liveTrees.length - 1))];
-      p.job = t; p.state = 'chop'; routeTo(p, t.col * T - 3 * (t.col * T > p.x ? 1 : -1), 0, false); return;
+    const live = trees.filter((t) => t.hp > 0).map((t) => ({ t, d: Math.abs(dWrap(p.x, t.col * T)) })).sort((a, b) => a.d - b.d);
+    if (r < 0.62 && live.length) {
+      const t = live[rint(0, Math.min(2, live.length - 1))].t;
+      p.job = t; p.state = 'chop'; routeTo(p, t.col * T - 3 * Math.sign(dWrap(p.x, t.col * T) || 1), 0, false); return;
     }
-    const b = bushes.filter((x) => x.berries > 0);
-    if (r < 0.85 && b.length) { const t = b[rint(0, b.length - 1)]; p.job = t; p.state = 'gather'; routeTo(p, t.col * T + 2, 0, false); return; }
-    p.state = 'wander'; routeTo(p, clamp(p.x + rint(-60, 60), 8, PW - 8), 0, false); p.timer = 2 + rnd() * 4;
+    const b = bushes.filter((x) => x.berries > 0).map((x) => ({ x, d: Math.abs(dWrap(p.x, x.col * T)) })).sort((a, b2) => a.d - b2.d);
+    if (r < 0.85 && b.length) { const t = b[rint(0, Math.min(3, b.length - 1))].x; p.job = t; p.state = 'gather'; routeTo(p, t.col * T + 2, 0, false); return; }
+    p.state = 'wander'; routeTo(p, p.x + rint(-60, 60), 0, false); p.timer = 2 + rnd() * 4;
   }
 
-  function arrive(p, h) {
+  function arrive(p) {
     const s = p.state;
     if (s === 'chop') { p.state = 'chopping'; p.timer = 5; }
     else if (s === 'gather') { p.state = 'picking'; p.timer = 3; }
     else if (s === 'dig') { p.state = 'digging'; p.timer = 4; }
-    else if (s === 'build') { p.state = 'building'; p.timer = 1; }
+    else if (s === 'build') { p.state = 'building'; }
     else if (s === 'carry') { if (p.carry === 'wood') stock.wood++; if (p.carry === 'food') stock.food++; p.carry = null; p.state = 'idle'; }
-    else if (s === 'home') { p.state = 'rest'; }
+    else if (s === 'home') p.state = 'rest';
     else p.state = 'idle';
   }
 
   function workTick(p, dt) {
     p.timer -= dt;
+    const home = () => routeTo(p, camp.col * T + rint(-4, 4), 0, false);
     if (p.state === 'chopping' && p.timer <= 0) {
       const t = p.job;
       if (t.hp > 0) t.hp--;
       if (t.hp <= 0 && !t.felled) {
         t.felled = true;
-        for (let y = t.top - t.r; y <= t.base; y++) for (let x = t.col - t.r; x <= t.col + t.r; x++) { const v = at(x, y); if (v === TRUNK || v === LEAF) set(x, y, AIR); }
+        for (let y = t.top - t.r; y <= t.base; y++) for (let dx = -t.r; dx <= t.r; dx++) { const v = at(t.col + dx, y); if (v === TRUNK || v === LEAF || v === PINE) set(t.col + dx, y, AIR); }
         t.regrowAt = performance.now() / 1000 + 300 + rnd() * 300;
       }
-      p.carry = 'wood'; p.state = 'carry'; routeTo(p, camp.col * T + rint(-4, 4), 0, false);
+      p.carry = 'wood'; p.state = 'carry'; home();
     }
     if (p.state === 'picking' && p.timer <= 0) {
-      const b = p.job; if (b.berries > 0) b.berries--;
-      if (b.berries <= 0) b.empty = performance.now() / 1000;
-      p.carry = 'food'; p.state = 'carry'; routeTo(p, camp.col * T + rint(-4, 4), 0, false);
+      const b = p.job; if (b.berries > 0) b.berries--; if (b.berries <= 0) b.empty = performance.now() / 1000;
+      p.carry = 'food'; p.state = 'carry'; home();
     }
     if (p.state === 'digging' && p.timer <= 0) {
       const d = p.job;
-      set(d.c, d.r, d.ladder ? LADDER : AIR);
-      wall[d.r * TW + d.c] = 1;
-      if (!d.ladder && d.r === floorRow - 2 && (shaftCol - d.c) % 7 === 3) set(d.c, d.r, TORCH);
+      set(d.c, d.r, d.ladder ? LADDER : AIR); wall[d.r * TW + d.c] = 1;
+      if (!d.ladder && d.r === floorRow - 2 && dWrap(d.c * T, shaftCol * T) / T % 7 === 3) set(d.c, d.r, TORCH);
       digIdx++; digBusy = null; p.job = null; p.state = 'idle';
     }
     if (p.state === 'building') {
       const hut = buildJob && buildJob.hut;
-      if (hut) { hut.progress = Math.min(1, hut.progress + dt / 40); if (hut.progress >= 1) { buildJob = null; p.state = 'idle'; } }
-      else p.state = 'idle';
+      if (hut) { hut.progress = Math.min(1, hut.progress + dt / 40); if (hut.progress >= 1) { buildJob = null; p.state = 'idle'; } } else p.state = 'idle';
     }
-    if (p.state === 'wander' || p.state === 'play') { if (!p.route.length && p.timer <= 0) p.state = 'idle'; }
   }
 
   function move(p, dt) {
@@ -214,297 +238,362 @@
     if (!wp) return false;
     const sp = (p.child ? 0.8 : 1) * p.speed * dt;
     if (wp.mode === 'surf') {
-      const dx = wp.x - p.x;
-      if (Math.abs(dx) <= sp) { p.x = wp.x; p.route.shift(); }
-      else { p.x += Math.sign(dx) * sp; p.face = Math.sign(dx); }
+      const dx = dWrap(p.x, wp.x);
+      if (Math.abs(dx) <= sp) { p.x = wp.x; p.route.shift(); } else { p.x = wrapX(p.x + Math.sign(dx) * sp); p.face = Math.sign(dx); }
       const col = Math.floor(p.x / T);
       p.y = groundY(col);
       traffic[col] += dt;
-      if (traffic[col] > 90 && at(col, surf[col]) === GRASS) { set(col, surf[col], PATH); }
+      if (traffic[col] > 90 && at(col, surf[col]) === GRASS) set(col, surf[col], PATH);
     } else {
-      const dx = wp.x - p.x, dy = wp.y - p.y, d = Math.hypot(dx, dy), s = Math.abs(dy) > Math.abs(dx) ? sp * 0.6 : sp;
-      if (d <= s) { p.x = wp.x; p.y = wp.y; p.route.shift(); }
-      else { p.x += dx / d * s; p.y += dy / d * s; if (Math.abs(dx) > 0.1) p.face = Math.sign(dx); }
+      const dx = dWrap(p.x, wp.x), dy = wp.y - p.y, d = Math.hypot(dx, dy), s = Math.abs(dy) > Math.abs(dx) ? sp * 0.6 : sp;
+      if (d <= s) { p.x = wp.x; p.y = wp.y; p.route.shift(); } else { p.x = wrapX(p.x + dx / d * s); p.y += dy / d * s; if (Math.abs(dx) > 0.1) p.face = Math.sign(dx); }
     }
     p.frame += dt * 6;
     return true;
   }
 
-  // ---------- symulacja ----------
   let lastBirth = performance.now() / 1000;
-  function simulate(dt, h) {
-    const night = h >= 21 || h < 5.5, evening = h >= 19 && h < 21;
-    const now = performance.now() / 1000;
+  function simulate(dt) {
+    const h = H0, night = h >= 21 || h < 5.5, evening = h >= 19 && h < 21, now = performance.now() / 1000;
     for (const p of people) {
       if (p.child) { p.grow -= dt; if (p.grow <= 0) p.child = false; }
       if (night || evening) {
         if (!['home', 'rest'].includes(p.state)) {
           if (digBusy === p) digBusy = null;
           if (buildJob && buildJob.who === p) buildJob.who = null;
-          p.state = 'home'; p.carry = null;
-          const off = Math.round(Math.cos(p.sitAng) * 14);
-          routeTo(p, camp.col * T + 2 + off, 0, false);
+          p.state = 'home'; p.carry = null; routeTo(p, camp.col * T + 2 + Math.round(Math.cos(p.sitAng) * 14), 0, false);
         }
-      } else if (p.state === 'rest' || p.state === 'home') { p.state = 'idle'; }
-      const moving = move(p, dt);
-      if (!moving) {
-        if (['chop', 'gather', 'dig', 'build', 'carry', 'home', 'wander', 'play'].includes(p.state) && !p.route.length && (p.state !== 'wander' && p.state !== 'play' || p.timer <= 0)) arrive(p, h);
-        else if (p.state === 'idle') pickJob(p, h);
+      } else if (p.state === 'rest' || p.state === 'home') p.state = 'idle';
+      if (!move(p, dt)) {
+        if (['chop', 'gather', 'dig', 'build', 'carry', 'home'].includes(p.state) || ((p.state === 'wander' || p.state === 'play') && p.timer <= 0)) arrive(p);
+        else if (p.state === 'idle') pickJob(p);
         workTick(p, dt);
-        if (p.state === 'wander' || p.state === 'play') p.timer -= dt;
       }
     }
-    // odrastanie drzew i jagĂłd
     for (const t of trees) if (t.felled && now > t.regrowAt) {
-      let c = rint(5, TW - 6), k = 0; while (!freeForTree(c) && k++ < 40) c = rint(5, TW - 6);
-      if (freeForTree(c)) { trees.splice(trees.indexOf(t), 1); plantTree(c); }
-      break;
+      let c = rint(0, TW - 1), k = 0; while (!okTree(c) && k++ < 60) c = rint(0, TW - 1);
+      trees.splice(trees.indexOf(t), 1); if (okTree(c)) plantTree(c); break;
     }
     for (const b of bushes) if (b.berries <= 0 && now - b.empty > 120) b.berries = 3;
-    // narodziny
     const cap = 7 + huts.filter((u) => u.progress >= 1).length * 3;
     if (people.length < cap && stock.food >= 4 && now - lastBirth > 240 / SPEED) { stock.food -= 4; lastBirth = now; newPerson(camp.col * T + rint(-6, 6), true); }
   }
 
-  // ---------- rysowanie kafelkĂłw (bufor) ----------
-  const tileCv = document.createElement('canvas'); tileCv.width = PW; tileCv.height = PH;
+  // ---------- grafika kafelków (cały świat w jednym buforze) ----------
+  const tileCv = document.createElement('canvas'); tileCv.width = WPX; tileCv.height = HPX;
   const tctx = tileCv.getContext('2d');
-  const img = tctx.createImageData(PW, PH);
   const PAL = {
-    [DIRT]: [[122, 82, 52], [104, 68, 42], [138, 94, 60]],
-    [GRASS]: [[86, 160, 58], [70, 140, 48], [104, 178, 66]],
-    [STONE]: [[110, 110, 118], [92, 92, 102], [128, 128, 136]],
-    [SAND]: [[214, 192, 132], [198, 176, 118], [228, 206, 148]],
-    [TRUNK]: [[112, 76, 44], [92, 62, 36], [130, 90, 54]],
-    [LEAF]: [[60, 132, 52], [44, 110, 42], [82, 156, 62]],
-    [PATH]: [[156, 118, 76], [140, 104, 66], [170, 132, 88]],
-    [ORE]: [[110, 110, 118], [92, 92, 102], [230, 196, 90]],
+    [DIRT]: [[122, 82, 52], [104, 68, 42], [138, 94, 60]], [GRASS]: [[86, 160, 58], [70, 140, 48], [104, 178, 66]],
+    [STONE]: [[110, 110, 118], [92, 92, 102], [128, 128, 136]], [SAND]: [[214, 192, 132], [198, 176, 118], [228, 206, 148]],
+    [TRUNK]: [[112, 76, 44], [92, 62, 36], [130, 90, 54]], [LEAF]: [[60, 132, 52], [44, 110, 42], [82, 156, 62]],
+    [PINE]: [[38, 96, 58], [28, 78, 48], [52, 116, 70]], [PATH]: [[156, 118, 76], [140, 104, 66], [170, 132, 88]],
+    [SNOW]: [[236, 242, 250], [214, 224, 238], [250, 252, 255]], [ORE]: [[110, 110, 118], [92, 92, 102], [230, 196, 90]],
+    [CACTUS]: [[70, 140, 70], [52, 116, 56], [92, 164, 86]],
   };
   const WALLC = [[52, 36, 26], [44, 30, 22]], WALLS = [[48, 48, 56], [40, 40, 48]];
-  function paintTiles() {
-    const d = img.data; d.fill(0);
-    for (let ty = 0; ty < TH; ty++) for (let tx = 0; tx < TW; tx++) {
-      const v = tile[ty * TW + tx];
-      for (let py = 0; py < T; py++) for (let px = 0; px < T; px++) {
-        const X = tx * T + px, Y = ty * T + py, o = (Y * PW + X) * 4, hv = hash(X, Y);
-        let c = null;
-        if (PAL[v]) {
-          const p = PAL[v];
-          c = hv < 0.2 ? p[1] : hv > 0.85 ? p[2] : p[0];
-          if (v === GRASS && py >= 2) c = hv < 0.5 ? PAL[DIRT][0] : PAL[DIRT][1];
-          if (v === GRASS && py === 0 && hash(X, 9) > 0.6) c = PAL[GRASS][2];
-          if (v === ORE) c = hv > 0.82 ? p[2] : hv < 0.2 ? p[1] : p[0];
-          if (v === TRUNK) c = px === 0 || px === 3 ? p[1] : (py + tx) % 3 === 0 ? p[2] : p[0];
-          if (v === LEAF && hv < 0.12) c = null;
-          if (v === PATH && py >= 2) c = PAL[DIRT][0];
-          // krawÄ™dzie: wyraĹşniejszy kontur blokĂłw przy powietrzu
-          if (c && v !== LEAF && v !== TRUNK && SOLID.has(v)) {
-            const edgeTop = py === 0 && !SOLID.has(at(tx, ty - 1)), edgeL = px === 0 && !SOLID.has(at(tx - 1, ty)), edgeR = px === 3 && !SOLID.has(at(tx + 1, ty));
-            if (edgeTop && v !== GRASS && v !== PATH) c = c.map((k) => k * 1.15);
-            if (edgeL || edgeR) c = c.map((k) => k * 0.8);
-          }
-        } else if (wall[ty * TW + tx] && v !== WATER) {
-          const deep = ty > surf[tx] + 8;
-          const p = deep ? WALLS : WALLC;
-          c = hv < 0.5 ? p[0] : p[1];
-          if (v === LADDER && (px === 0 || px === 3 || py === 1)) c = [150, 108, 62];
-          if (v === BUSH) c = null;
+  function tilePixels(tx, ty, out) { // wypełnia out (T*T*4) pikselami kafelka
+    const v = tile[ty * TW + tx];
+    for (let py = 0; py < T; py++) for (let px = 0; px < T; px++) {
+      const X = tx * T + px, Y = ty * T + py, o = (py * T + px) * 4, hv = hash(X, Y);
+      let c = null;
+      if (PAL[v]) {
+        const p = PAL[v];
+        c = hv < 0.2 ? p[1] : hv > 0.85 ? p[2] : p[0];
+        if (v === GRASS && py >= 2) c = hv < 0.5 ? PAL[DIRT][0] : PAL[DIRT][1];
+        if (v === GRASS && py === 0 && hash(X, 9) > 0.6) c = PAL[GRASS][2];
+        if (v === TRUNK) c = px === 0 || px === 3 ? p[1] : (py + tx) % 3 === 0 ? p[2] : p[0];
+        if ((v === LEAF || v === PINE) && hv < 0.12) c = null;
+        if (v === CACTUS && (px === 0 || px === 3) && hv < 0.5) c = null;
+        if (v === PATH && py >= 2) c = PAL[DIRT][0];
+        if (v === SNOW && py >= 2 && hv < 0.4) c = PAL[STONE][0];
+        if (c && SOLID.has(v)) {
+          const edgeT = py === 0 && !SOLID.has(at(tx, ty - 1)), edgeL = px === 0 && !SOLID.has(at(tx - 1, ty)), edgeR = px === 3 && !SOLID.has(at(tx + 1, ty));
+          if (edgeT && v !== GRASS && v !== PATH && v !== SNOW) c = c.map((k) => k * 1.15);
+          if (edgeL || edgeR) c = c.map((k) => k * 0.8);
         }
-        if (v === BUSH) {
-          const r = Math.hypot(px - 1.5, py - 2) < 2.3;
-          if (r) c = hv < 0.25 ? [196, 48, 70] : hv < 0.5 ? [52, 120, 48] : [66, 138, 56];
-        }
-        if (v === TORCH) {
-          if (px === 1 && py >= 1) c = [110, 76, 40];
-          if (px === 1 && py === 0) c = [255, 200, 90];
-        }
-        if (c) { d[o] = c[0]; d[o + 1] = c[1]; d[o + 2] = c[2]; d[o + 3] = 255; }
+      } else if (wall[ty * TW + tx] && v !== WATER) {
+        const p = ty > surf[tx] + 8 ? WALLS : WALLC;
+        c = hv < 0.5 ? p[0] : p[1];
+        if (v === LADDER && (px === 0 || px === 3 || py === 1)) c = [150, 108, 62];
       }
+      if (v === BUSH && Math.hypot(px - 1.5, py - 2) < 2.3) c = hv < 0.25 ? [196, 48, 70] : hv < 0.5 ? [52, 120, 48] : [66, 138, 56];
+      if (v === TORCH) { if (px === 1 && py >= 1) c = [110, 76, 40]; if (px === 1 && py === 0) c = [255, 200, 90]; }
+      if (c) { out[o] = c[0]; out[o + 1] = c[1]; out[o + 2] = c[2]; out[o + 3] = 255; } else { out[o + 3] = 0; }
+    }
+  }
+  function paintAll() {
+    const img = tctx.createImageData(WPX, HPX), d = img.data, buf = new Uint8ClampedArray(T * T * 4);
+    for (let ty = 0; ty < TH; ty++) for (let tx = 0; tx < TW; tx++) {
+      tilePixels(tx, ty, buf);
+      for (let py = 0; py < T; py++) d.set(buf.subarray(py * T * 4, (py + 1) * T * 4), ((ty * T + py) * WPX + tx * T) * 4);
     }
     tctx.putImageData(img, 0, 0);
-    dirty = false;
+    dirtyTiles.clear();
+    planetDirty = true;
+  }
+  const one = tctx.createImageData(T, T);
+  function paintDirty() {
+    if (!dirtyTiles.size) return;
+    const around = new Set();
+    for (const i of dirtyTiles) { const x = i % TW, y = (i / TW) | 0; for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (y + dy >= 0 && y + dy < TH) around.add((y + dy) * TW + wrapC(x + dx)); }
+    for (const i of around) { const x = i % TW, y = (i / TW) | 0; tilePixels(x, y, one.data); tctx.putImageData(one, x * T, y * T); }
+    dirtyTiles.clear();
+    planetDirty = true;
   }
 
-  // ---------- tĹ‚o: niebo, wzgĂłrza, chmury, gwiazdy ----------
-  const SKY = [
-    [0, ['#070b1c', '#141b38']], [5, ['#0c1230', '#1d2650']], [6.3, ['#f2a06a', '#5a6fa8']], [8, ['#7fb6ee', '#cfe6ff']],
-    [17, ['#76aee8', '#d6e8f8']], [19.2, ['#e17a55', '#5d4a8c']], [20.6, ['#141a3a', '#2a2552']], [24, ['#070b1c', '#141b38']],
-  ];
+  // ---------- niebo ----------
+  const SKY = [[0, '#070b1c', '#141b38'], [5, '#0c1230', '#1d2650'], [6.3, '#f2a06a', '#5a6fa8'], [8, '#7fb6ee', '#cfe6ff'], [17, '#76aee8', '#d6e8f8'], [19.2, '#e17a55', '#5d4a8c'], [20.6, '#141a3a', '#2a2552'], [24, '#070b1c', '#141b38']];
   const hex = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
-  const mixc = (a, b, t) => a.map((v, i) => Math.round(lerp(v, b[i], t)));
-  const rgb = (c) => `rgb(${c[0]},${c[1]},${c[2]})`;
+  const SKYC = SKY.map(([h, a, b]) => [h, hex(a), hex(b)]);
+  const mixc = (a, b, t) => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
+  const rgb = (c, a = 1) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`;
   function skyColors(h) {
-    for (let i = 1; i < SKY.length; i++) if (h <= SKY[i][0]) {
-      const [h0, a] = SKY[i - 1], [h1, b] = SKY[i], t = (h - h0) / (h1 - h0);
-      return [mixc(hex(a[0]), hex(b[0]), t), mixc(hex(a[1]), hex(b[1]), t)];
-    }
-    return [hex(SKY[0][1][0]), hex(SKY[0][1][1])];
+    for (let i = 1; i < SKYC.length; i++) if (h <= SKYC[i][0]) { const t = (h - SKYC[i - 1][0]) / (SKYC[i][0] - SKYC[i - 1][0]); return [mixc(SKYC[i - 1][1], SKYC[i][1], t), mixc(SKYC[i - 1][2], SKYC[i][2], t)]; }
+    return [SKYC[0][1], SKYC[0][2]];
   }
-  const stars = Array.from({ length: 140 }, () => [rint(0, PW - 1), rint(0, 150), rnd()]);
-  const clouds = Array.from({ length: 7 }, () => ({ x: rnd() * PW, y: rint(14, 70), w: rint(16, 40), s: 1 + rnd() * 2.5 }));
-  const hillsFar = Array.from({ length: PW }, (_, x) => 112 + 30 * vnoise(x / 70, 11) + 8 * vnoise(x / 18, 12));
-  const hillsNear = Array.from({ length: PW }, (_, x) => 132 + 26 * vnoise(x / 50, 13) + 6 * vnoise(x / 12, 14));
+  const stars = Array.from({ length: 900 }, () => [rnd() * WPX, rnd() * 260, rnd()]);
+  const clouds = Array.from({ length: 22 }, () => ({ x: rnd() * WPX, y: rint(40, 150), w: rint(16, 44), s: 1 + rnd() * 2.5 }));
+  const hillAt = (x, k) => 30 * ringNoise(x / T, 45, 11 + k) + 10 * ringNoise(x / T, 12, 12 + k);
 
-  function drawSky(h, t) {
-    const [top, bot] = skyColors(h);
-    const g = ctx.createLinearGradient(0, 0, 0, 170);
-    g.addColorStop(0, rgb(top)); g.addColorStop(1, rgb(bot));
-    ctx.fillStyle = g; ctx.fillRect(0, 0, PW, PH);
-    const sun = sunlightAt(h), dark = 1 - sun;
-    // gwiazdy
-    if (dark > 0.05) for (const [x, y, k] of stars) {
-      const tw = 0.6 + 0.4 * Math.sin(t * (1 + k * 3) + k * 40);
-      ctx.fillStyle = `rgba(255,255,240,${dark * tw * (0.35 + k * 0.65)})`; ctx.fillRect(x, y, 1, 1);
+  function drawSky(camX, camY, t) {
+    const BAND = 3;
+    for (let bx = 0; bx < VW; bx += BAND) {
+      const h = hourAtX(camX + bx), [top, bot] = skyColors(h);
+      const g = ctx.createLinearGradient(0, -camY, 0, -camY + 300);
+      g.addColorStop(0, rgb(top)); g.addColorStop(1, rgb(bot));
+      ctx.fillStyle = g; ctx.fillRect(bx, 0, BAND, VH);
     }
-    // sĹ‚oĹ„ce i ksiÄ™ĹĽyc po Ĺ‚uku
-    const arc = (frac) => [lerp(-20, PW + 20, frac), 150 - Math.sin(Math.PI * frac) * 125];
-    if (h > 5 && h < 20.5) { const [x, y] = arc((h - 5.5) / 14.5); ctx.fillStyle = '#fff4c2'; disc(x, y, 7); ctx.fillStyle = 'rgba(255,230,150,0.25)'; disc(x, y, 11); }
-    const mh = (h + 12) % 24;
-    if (mh > 5 && mh < 20.5) { const [x, y] = arc((mh - 5.5) / 14.5); ctx.fillStyle = '#e8ecf4'; disc(x, y, 5); ctx.fillStyle = 'rgba(0,0,0,0.25)'; disc(x + 2, y - 1, 4); }
-    // wzgĂłrza w tle (dwa plany)
-    const far = mixc(bot, [40, 60, 80], 0.45 + 0.3 * dark), near = mixc(bot, [30, 52, 44], 0.6 + 0.25 * dark);
-    ctx.fillStyle = rgb(far); for (let x = 0; x < PW; x++) ctx.fillRect(x, Math.round(hillsFar[x]), 1, 200);
-    ctx.fillStyle = rgb(near); for (let x = 0; x < PW; x++) ctx.fillRect(x, Math.round(hillsNear[x]), 1, 200);
+    // gwiazdy (tylko tam, gdzie noc)
+    for (const [sx, sy, k] of stars) {
+      const x = wrapX(sx - camX); if (x >= VW) continue;
+      const dark = 1 - sunAt(hourAtX(camX + x)); if (dark < 0.05) continue;
+      const tw = 0.6 + 0.4 * Math.sin(t * (1 + k * 3) + k * 40);
+      ctx.fillStyle = `rgba(255,255,240,${dark * tw * (0.3 + 0.7 * k)})`; ctx.fillRect(x | 0, (sy - camY) | 0, 1, 1);
+    }
+    // słońce i księżyc: położenie według godziny w środku widoku
+    const hc = hourAtX(camX + VW / 2), cx = VW / 2, horizon = surf[wrapC(Math.floor((camX + VW / 2) / T))] * T - camY;
+    const R = Math.min(VW * 0.55, 420);
+    const ang = (hc - 12) / 24 * 2 * Math.PI;
+    const sx = cx + Math.sin(ang) * R, sy = horizon - Math.cos(ang) * R * 0.85;
+    if (sy < horizon + 10) { ctx.fillStyle = 'rgba(255,230,150,0.22)'; disc(sx, sy, 12); ctx.fillStyle = '#fff4c2'; disc(sx, sy, 7); }
+    const mx = cx - Math.sin(ang) * R, my = horizon + Math.cos(ang) * R * 0.85;
+    if (my < horizon + 10) { ctx.fillStyle = '#e8ecf4'; disc(mx, my, 5); ctx.fillStyle = rgb(skyColors(hc)[0], 0.9); disc(mx + 2, my - 1, 4); }
+    // wzgórza w tle (paralaksa, z zawijaniem)
+    const hb = horizon;
+    for (const [k, par, base, col] of [[0, 0.35, hb - 60, [52, 74, 96]], [1, 0.6, hb - 30, [36, 60, 52]]]) {
+      for (let x = 0; x < VW; x++) {
+        const wx = wrapX(camX * par + x), h = hourAtX(camX + x), [, bot] = skyColors(h), dark = 1 - sunAt(h);
+        const y = Math.round(base + hillAt(wx, k) * 1.4);
+        ctx.fillStyle = rgb(mixc(bot, col, 0.5 + 0.35 * dark)); ctx.fillRect(x, y, 1, VH);
+      }
+    }
     // chmury
-    const cc = mixc([255, 255, 255], top, 0.3 + 0.5 * dark);
     for (const c of clouds) {
-      c.x += c.s * 0.02; if (c.x > PW + 50) c.x = -50;
-      ctx.fillStyle = `rgba(${cc[0]},${cc[1]},${cc[2]},0.85)`;
-      ctx.fillRect(Math.round(c.x), c.y, c.w, 4); ctx.fillRect(Math.round(c.x + 4), c.y - 3, c.w - 10, 3); ctx.fillRect(Math.round(c.x + 8), c.y - 5, Math.max(4, c.w - 22), 2);
+      c.x = wrapX(c.x + c.s * 0.02);
+      const x = wrapX(c.x - camX); if (x > VW + 50 && x < WPX - 50) continue;
+      const xx = x > WPX - 50 ? x - WPX : x, h = hourAtX(camX + xx), dark = 1 - sunAt(h);
+      ctx.fillStyle = rgb(mixc([255, 255, 255], skyColors(h)[0], 0.25 + 0.55 * dark), 0.85);
+      const y = c.y - camY; ctx.fillRect(xx | 0, y, c.w, 4); ctx.fillRect((xx + 4) | 0, y - 3, c.w - 10, 3); ctx.fillRect((xx + 8) | 0, y - 5, Math.max(4, c.w - 22), 2);
     }
   }
   function disc(x, y, r) { for (let dy = -r; dy <= r; dy++) { const w = Math.round(Math.sqrt(r * r - dy * dy)); ctx.fillRect(Math.round(x - w), Math.round(y + dy), w * 2 + 1, 1); } }
 
-  // ---------- woda, chaty, ognisko, istoty ----------
-  function drawWater(t) {
-    for (let x = lakeA - 3; x < lakeB + 3; x++) for (let y = 0; y < TH; y++) if (tile[y * TW + x] === WATER) {
-      const top = tile[(y - 1) * TW + x] !== WATER;
-      ctx.fillStyle = top ? 'rgba(150,200,240,0.75)' : 'rgba(40,96,160,0.62)';
-      ctx.fillRect(x * T, y * T, T, T);
-      if (top && Math.sin(t * 2 + x * 0.9) > 0.7) { ctx.fillStyle = 'rgba(255,255,255,0.8)'; ctx.fillRect(x * T + 1, y * T, 2, 1); }
+  // ---------- rysowanie obiektów ----------
+  const sxOf = (x, camX) => { let s = wrapX(x - camX); if (s > WPX - 40) s -= WPX; return s; };
+  function drawWater(camX, camY, t) {
+    const c0 = Math.floor(camX / T) - 1, n = Math.ceil(VW / T) + 2;
+    for (let k = 0; k < n; k++) {
+      const c = wrapC(c0 + k), sx = (c0 + k) * T - camX;
+      for (let y = 0; y < TH; y++) if (tile[y * TW + c] === WATER) {
+        const top = y === 0 || tile[(y - 1) * TW + c] !== WATER, depth = y - SEA;
+        ctx.fillStyle = top ? 'rgba(150,200,240,0.75)' : `rgba(${Math.max(10, 40 - depth * 2)},${Math.max(40, 96 - depth * 3)},${Math.max(90, 160 - depth * 3)},0.7)`;
+        ctx.fillRect(sx, y * T - camY, T, T);
+        if (top && Math.sin(t * 2 + c * 0.9) > 0.7) { ctx.fillStyle = 'rgba(255,255,255,0.8)'; ctx.fillRect(sx + 1, y * T - camY, 2, 1); }
+      }
     }
   }
-  function drawHut(u, night) {
-    const x0 = u.col * T - 6, y0 = groundY(u.col) ;
+  function drawHut(u, camX, camY, night) {
+    const x0 = sxOf(u.col * T - 6, camX), y0 = groundY(u.col) - camY;
+    if (x0 < -20 || x0 > VW + 20) return;
     const h = Math.round(13 * u.progress);
     for (let y = 0; y < h; y++) {
       const yy = y0 - 1 - y;
-      if (y < 7) { // Ĺ›ciany z bali
+      if (y < 7) {
         ctx.fillStyle = y % 2 ? '#8a5a32' : '#a06a3c'; ctx.fillRect(x0, yy, 16, 1);
-        if (y < 5) { ctx.fillStyle = '#2a1a10'; ctx.fillRect(x0 + 6, yy, 4, 1); }                 // drzwi
+        if (y < 5) { ctx.fillStyle = '#2a1a10'; ctx.fillRect(x0 + 6, yy, 4, 1); }
         if (y >= 3 && y < 5) { ctx.fillStyle = night ? '#ffcf6a' : '#3a2a20'; ctx.fillRect(x0 + 12, yy, 2, 1); }
-      } else { // dach ze strzechy
-        const k = y - 7, w = 20 - k * 3;
-        ctx.fillStyle = (k + u.col) % 2 ? '#c8a050' : '#b48a40'; ctx.fillRect(x0 + 8 - w / 2, yy, w, 1);
-      }
+      } else { const k = y - 7, w = 20 - k * 3; ctx.fillStyle = (k + u.col) % 2 ? '#c8a050' : '#b48a40'; ctx.fillRect(x0 + 8 - w / 2, yy, w, 1); }
     }
     if (u.progress < 1) { ctx.fillStyle = '#6a4a2a'; ctx.fillRect(x0 - 1, y0 - 14, 1, 14); ctx.fillRect(x0 + 16, y0 - 14, 1, 14); }
   }
-  function drawFire(t, night) {
-    const x = camp.col * T + 2, y = groundY(camp.col);
+  function drawFire(camX, camY, t, night) {
+    const x = sxOf(camp.col * T + 2, camX), y = groundY(camp.col) - camY;
     ctx.fillStyle = '#5a3a22'; ctx.fillRect(x - 4, y - 1, 9, 1); ctx.fillStyle = '#7a5030'; ctx.fillRect(x - 3, y - 2, 7, 1);
-    const f = Math.floor(t * 8) % 3, hgt = night ? 6 : 4;
-    const fl = [[0, 1, 2, 1, 0], [1, 2, 1, 2, 0], [0, 2, 2, 1, 1]][f];
-    for (let i = 0; i < 5; i++) for (let k = 0; k < fl[i] + hgt - 3; k++) {
-      ctx.fillStyle = k < 1 ? '#fff0a0' : k < 3 ? '#ffb040' : '#e05a20';
-      ctx.fillRect(x - 2 + i, y - 3 - k, 1, 1);
-    }
-    if (night && Math.floor(t * 3) % 2) { ctx.fillStyle = 'rgba(200,200,200,0.35)'; ctx.fillRect(x + Math.round(Math.sin(t) * 2), y - 12 - (t * 6) % 10, 1, 1); }
+    const f = Math.floor(t * 8) % 3, hg = night ? 6 : 4, fl = [[0, 1, 2, 1, 0], [1, 2, 1, 2, 0], [0, 2, 2, 1, 1]][f];
+    for (let i = 0; i < 5; i++) for (let k = 0; k < fl[i] + hg - 3; k++) { ctx.fillStyle = k < 1 ? '#fff0a0' : k < 3 ? '#ffb040' : '#e05a20'; ctx.fillRect(x - 2 + i, y - 3 - k, 1, 1); }
   }
-  function drawPerson(p, t, h) {
-    const x = Math.round(p.x), y = Math.round(p.y);
-    const s = p.child ? 0.7 : 1, H = p.child ? 5 : 7;
-    const walking = p.route.length > 0, f = Math.floor(p.frame) % 2;
-    const sleeping = p.state === 'rest' && (h >= 22 || h < 5.5);
-    if (sleeping) { // leĹĽy przy ognisku
+  function drawPerson(p, camX, camY, t) {
+    const x = Math.round(sxOf(p.x, camX)), y = Math.round(p.y - camY);
+    if (x < -10 || x > VW + 10) return;
+    const H = p.child ? 5 : 7, walking = p.route.length > 0, f = Math.floor(p.frame) % 2;
+    const sleeping = p.state === 'rest' && (H0 >= 22 || H0 < 5.5);
+    if (sleeping) {
       ctx.fillStyle = p.cloth; ctx.fillRect(x - 2, y - 2, 5, 2); ctx.fillStyle = p.skin; ctx.fillRect(x + 3 * p.face, y - 2, 2, 2);
       if (Math.floor(t + p.sitAng) % 4 === 0) { ctx.fillStyle = 'rgba(255,255,255,0.7)'; ctx.fillRect(x + 2, y - 6 - Math.floor(t * 2) % 3, 1, 1); }
       return;
     }
-    // nogi
     ctx.fillStyle = '#3a2a1e';
-    if (walking) { ctx.fillRect(x - 1 + (f ? 0 : -1), y - 2, 1, 2); ctx.fillRect(x + 1 + (f ? 1 : 0), y - 2, 1, 2); }
-    else { ctx.fillRect(x - 1, y - 2, 1, 2); ctx.fillRect(x + 1, y - 2, 1, 2); }
-    // tuĹ‚Ăłw
+    if (walking) { ctx.fillRect(x - 1 + (f ? 0 : -1), y - 2, 1, 2); ctx.fillRect(x + 1 + (f ? 1 : 0), y - 2, 1, 2); } else { ctx.fillRect(x - 1, y - 2, 1, 2); ctx.fillRect(x + 1, y - 2, 1, 2); }
     ctx.fillStyle = p.cloth; ctx.fillRect(x - 1, y - H + 2, 3, H - 4);
-    // gĹ‚owa i wĹ‚osy
     ctx.fillStyle = p.skin; ctx.fillRect(x - 1, y - H, 3, 2);
     ctx.fillStyle = p.hair; ctx.fillRect(x - 1, y - H, 3, 1);
-    // rÄ™ce / narzÄ™dzia / Ĺ‚adunek
-    const act = ['chopping', 'digging', 'building', 'picking'].includes(p.state);
-    const swing = act && Math.floor(t * 4) % 2;
+    const act = ['chopping', 'digging', 'building', 'picking'].includes(p.state), swing = act && Math.floor(t * 4) % 2;
     ctx.fillStyle = p.skin; ctx.fillRect(x + p.face * 2, y - H + 3 - (swing ? 1 : 0), 1, 1);
     if (p.state === 'chopping' || p.state === 'digging' || p.state === 'building') { ctx.fillStyle = '#9a9aa2'; ctx.fillRect(x + p.face * (swing ? 3 : 2), y - H + (swing ? 0 : 2), 1, 2); }
     if (p.carry === 'wood') { ctx.fillStyle = '#8a5a32'; ctx.fillRect(x - 2, y - H - 1, 5, 1); }
     if (p.carry === 'food') { ctx.fillStyle = '#c43a52'; ctx.fillRect(x, y - H - 1, 2, 1); }
   }
 
-  // ---------- Ĺ›wiatĹ‚o ----------
-  const lightCv = document.createElement('canvas'); lightCv.width = TW; lightCv.height = TH;
-  const lctx = lightCv.getContext('2d'); const lImg = lctx.createImageData(TW, TH);
+  // ---------- światło (świat w siatce kafelków) ----------
   const light = new Float32Array(TW * TH);
-  let lightTimer = 0;
-  function computeLight(sun, night) {
+  const lightCv = document.createElement('canvas'); lightCv.width = TW; lightCv.height = TH;
+  const lctx = lightCv.getContext('2d'), lImg = lctx.createImageData(TW, TH);
+  function computeLight() {
     light.fill(0);
     const q = [];
-    for (let x = 0; x < TW; x++) for (let y = 0; y < TH; y++) {
-      const v = tile[y * TW + x];
-      if (!wall[y * TW + x] || (y < surf[x] && v !== WATER)) { light[y * TW + x] = Math.max(sun, 0.12); q.push(y * TW + x); }
-      else if (v === WATER) { light[y * TW + x] = Math.max(sun * 0.8, 0.1); q.push(y * TW + x); }
+    for (let c = 0; c < TW; c++) {
+      const sun = Math.max(sunAt(hourAtX(c * T)), 0.1);
+      for (let y = 0; y < TH; y++) { const i = y * TW + c, v = tile[i]; if (!wall[i] || (y < surf[c] && v !== WATER)) { light[i] = sun; q.push(i); } else if (v === WATER) { light[i] = sun * 0.8; q.push(i); } }
     }
-    const src = (cx, cy, l) => { const i = cy * TW + cx; if (i >= 0 && i < light.length && l > light[i]) { light[i] = l; q.push(i); } };
-    for (let x = 0; x < TW; x++) for (let y = 0; y < TH; y++) if (tile[y * TW + x] === TORCH) src(x, y, 1);
-    src(camp.col, surf[camp.col] - 1, night ? 1.0 : 0.9);
-    for (const u of huts) if (u.progress >= 1 && night) src(u.col + 1, surf[u.col] - 2, 0.6);
+    const src = (c, y, l) => { const i = y * TW + wrapC(c); if (y >= 0 && y < TH && l > light[i]) { light[i] = l; q.push(i); } };
+    for (let i = 0; i < tile.length; i++) if (tile[i] === TORCH) src(i % TW, (i / TW) | 0, 1);
+    src(camp.col, surf[camp.col] - 1, 1);
+    for (const u of huts) if (u.progress >= 1) src(u.col + 1, surf[u.col] - 2, 0.6);
     while (q.length) {
-      const i = q.pop(), x = i % TW, y = (i / TW) | 0, l = light[i];
-      const solid = SOLID.has(tile[i]);
-      const nl = l - (solid ? 0.22 : 0.075);
+      const i = q.pop(), x = i % TW, y = (i / TW) | 0, nl = light[i] - (SOLID.has(tile[i]) ? 0.22 : 0.075);
       if (nl <= 0.02) continue;
-      if (x > 0 && light[i - 1] < nl) { light[i - 1] = nl; q.push(i - 1); }
-      if (x < TW - 1 && light[i + 1] < nl) { light[i + 1] = nl; q.push(i + 1); }
-      if (y > 0 && light[i - TW] < nl) { light[i - TW] = nl; q.push(i - TW); }
-      if (y < TH - 1 && light[i + TW] < nl) { light[i + TW] = nl; q.push(i + TW); }
+      const nb = [y * TW + wrapC(x - 1), y * TW + wrapC(x + 1), y > 0 ? i - TW : -1, y < TH - 1 ? i + TW : -1];
+      for (const n of nb) if (n >= 0 && light[n] < nl) { light[n] = nl; q.push(n); }
     }
     const d = lImg.data;
-    for (let i = 0; i < light.length; i++) {
-      const a = clamp(1 - light[i], 0, 1);
-      d[i * 4] = 6; d[i * 4 + 1] = 8; d[i * 4 + 2] = 20; d[i * 4 + 3] = Math.round(a * 235);
+    for (let c = 0; c < TW; c++) {
+      const amb = 0.3 + 0.28 * sunAt(hourAtX(c * T));
+      for (let y = surf[c]; y < TH; y++) { const i = y * TW + c; if (light[i] < amb) light[i] = amb * (1 - 0.25 * Math.min(1, (y - surf[c]) / 80)); }
     }
+    for (let i = 0; i < light.length; i++) { const a = clamp(1 - light[i], 0, 1); d[i * 4] = 6; d[i * 4 + 1] = 8; d[i * 4 + 2] = 20; d[i * 4 + 3] = Math.round(a * 232); }
     lctx.putImageData(lImg, 0, 0);
+    planetDirty = true;
   }
 
-  // ---------- pÄ™tla ----------
-  let last = performance.now();
+  // rysowanie fragmentu świata z zawijaniem (źródło: bufor o szerokości sw, skala k)
+  function blitWrapped(src, sw, k, camX, camY) {
+    const sx = wrapX(camX) / k, w = VW / k, sy = camY / k;
+    const first = Math.min(w, sw - sx);
+    ctx.drawImage(src, sx, sy, first, VH / k, 0, 0, first * k, VH);
+    if (first < w) ctx.drawImage(src, 0, sy, w - first, VH / k, first * k, 0, (w - first) * k, VH);
+  }
+
+  // ---------- planetka (cały pierścień zwinięty w koło) ----------
+  const pcv = document.getElementById('planet'), pctx = pcv.getContext('2d');
+  const PS = 220; pcv.width = PS; pcv.height = PS;
+  const pImg = pctx.createImageData(PS, PS);
+  let planetDirty = true, tileData = null, planetTimer = 0;
+  const ROW_TOP = 14;                        // od którego wiersza zaczyna się koło (wyżej tylko niebo)
+  function drawPlanet(camX) {
+    if (!tileData || planetDirty) { tileData = tctx.getImageData(0, 0, WPX, HPX).data; planetDirty = false; }
+    const d = pImg.data, R = PS / 2 - 6, Rin = R * 0.2, cx = PS / 2, cy = PS / 2;
+    const camCenter = camX + VW / 2;
+    for (let py = 0; py < PS; py++) for (let px = 0; px < PS; px++) {
+      const dx = px - cx + 0.5, dy = py - cy + 0.5, r = Math.hypot(dx, dy), o = (py * PS + px) * 4;
+      if (r > R + 4) { d[o + 3] = 0; continue; }
+      const ang = Math.atan2(dx, -dy);                      // 0 = góra, zgodnie z ruchem wskazówek
+      const wx = wrapX(camCenter + ang / (2 * Math.PI) * WPX);
+      const col = Math.floor(wx / T), h = hourAtX(wx), sun = sunAt(h);
+      if (r > R) { // poświata atmosfery
+        const k = 1 - (r - R) / 4; const c = mixc([30, 40, 90], [120, 180, 255], sun);
+        d[o] = c[0]; d[o + 1] = c[1]; d[o + 2] = c[2]; d[o + 3] = Math.round(140 * k * (0.3 + 0.7 * sun)); continue;
+      }
+      let cr, cg, cb;
+      if (r < Rin) { const k = r / Rin; cr = 200 + 55 * (1 - k); cg = 90 + 60 * (1 - k); cb = 30; }
+      else {
+        const row = Math.floor(ROW_TOP + Math.pow((R - r) / (R - Rin), 1.7) * (TH - 1 - ROW_TOP)), ti = row * TW + col;
+        const so = (row * T + 2) * WPX * 4 + (col * T + 2) * 4;
+        if (tile[ti] === WATER) { cr = 40; cg = 100; cb = 170; }
+        else if (tileData[so + 3] > 0) { cr = tileData[so]; cg = tileData[so + 1]; cb = tileData[so + 2]; }
+        else if (wall[ti]) { cr = 40; cg = 28; cb = 20; }
+        else { const [top, bot] = skyColors(h); const c = mixc(top, bot, 0.6); cr = c[0]; cg = c[1]; cb = c[2]; }
+        const l = Math.max(light[ti], 0.06);
+        cr *= l; cg *= l; cb *= l;
+      }
+      d[o] = cr; d[o + 1] = cg; d[o + 2] = cb; d[o + 3] = 255;
+    }
+    pctx.putImageData(pImg, 0, 0);
+    // znacznik: co pokazuje tapeta (wycinek u góry)
+    const half = (VW / WPX) * Math.PI;
+    pctx.strokeStyle = 'rgba(255,207,138,0.9)'; pctx.lineWidth = 2;
+    pctx.beginPath(); pctx.arc(cx, cy, R + 3, -Math.PI / 2 - half, -Math.PI / 2 + half); pctx.stroke();
+  }
+
+  // ---------- kamera i sterowanie ----------
+  let camX = wrapX((Q.has('kamera') ? Number(Q.get('kamera')) : camp.col) * T - VW / 2), camTarget = null;
+  const keys = new Set();
+  addEventListener('keydown', (e) => { keys.add(e.key); if (e.key === ' ') camTarget = camp.col * T - VW / 2; if (e.key === 'p' || e.key === 'P') { showPlanet = !showPlanet; pcv.style.display = showPlanet ? '' : 'none'; } });
+  addEventListener('keyup', (e) => keys.delete(e.key));
+  let drag = null;
+  cv.addEventListener('mousedown', (e) => { drag = e.clientX; });
+  addEventListener('mouseup', () => { drag = null; });
+  addEventListener('mousemove', (e) => { if (drag != null) { camX = wrapX(camX - (e.clientX - drag) / SCALE); drag = e.clientX; camTarget = null; } });
+  if (!showPlanet) pcv.style.display = 'none';
+
+  // ---------- pętla ----------
+  paintAll(); computeLight();
+  let last = performance.now(), lightTimer = 0;
   function frame(now) {
     requestAnimationFrame(frame);
     const dt = Math.min(0.1, (now - last) / 1000) * SPEED; last = now;
     const t = now / 1000;
-    const h = hourNow(), sun = sunlightAt(h), night = h >= 19.5 || h < 6;
-    simulate(dt, h);
-    if (dirty) paintTiles();
-    drawSky(h, t);
-    ctx.drawImage(tileCv, 0, 0);
-    drawWater(t);
-    for (const u of huts) drawHut(u, night);
-    drawFire(t, night);
-    for (const p of people) drawPerson(p, t, h);
+    H0 = campHour();
+    simulate(dt);
+    paintDirty();
+    if (keys.has('ArrowLeft')) { camX = wrapX(camX - 120 * Math.min(0.1, dt / SPEED)); camTarget = null; }
+    if (keys.has('ArrowRight')) { camX = wrapX(camX + 120 * Math.min(0.1, dt / SPEED)); camTarget = null; }
+    if (camTarget != null) { const d = dWrap(camX, camTarget); camX = wrapX(camX + d * Math.min(1, dt / SPEED * 3)); if (Math.abs(d) < 1) camTarget = null; }
+    const centerCol = wrapC(Math.floor((camX + VW / 2) / T));
+    const camY = clamp(Math.min(surf[centerCol], surf[camp.col]) * T - VH * 0.56, -VH * 0.4, HPX - VH);
+
+    drawSky(camX, camY, t);
+    blitWrapped(tileCv, WPX, 1, camX, camY);
+    drawWater(camX, camY, t);
+    const campNight = H0 >= 19.5 || H0 < 6;
+    for (const u of huts) drawHut(u, camX, camY, campNight);
+    drawFire(camX, camY, t, campNight);
+    for (const p of people) drawPerson(p, camX, camY, t);
     lightTimer -= dt / SPEED;
-    if (lightTimer <= 0) { computeLight(sun, night); lightTimer = 0.4; }
-    ctx.drawImage(lightCv, 0, 0, PW, PH);
-    // ciepĹ‚a poĹ›wiata ogniska i okien nocÄ…
-    if (sun < 0.9) {
-      ctx.globalCompositeOperation = 'lighter';
-      const fx = camp.col * T + 2, fy = groundY(camp.col) - 3, k = (1 - sun) * (0.85 + 0.15 * Math.sin(t * 9) * Math.sin(t * 5.1));
-      const g = ctx.createRadialGradient(fx, fy, 0, fx, fy, 34);
-      g.addColorStop(0, `rgba(255,150,60,${0.35 * k})`); g.addColorStop(1, 'rgba(255,120,40,0)');
-      ctx.fillStyle = g; ctx.fillRect(fx - 34, fy - 34, 68, 68);
-      ctx.globalCompositeOperation = 'source-over';
+    if (lightTimer <= 0) { computeLight(); lightTimer = 0.5; }
+    ctx.imageSmoothingEnabled = false;
+    blitWrapped(lightCv, TW, T, camX, camY);
+    if (camY < 0) { // nad górną krawędzią świata: ta sama ciemność co w najwyższym wierszu
+      const sx = wrapX(camX) / T, w = VW / T, first = Math.min(w, TW - sx);
+      ctx.drawImage(lightCv, sx, 0, first, 1, 0, 0, first * T, Math.ceil(-camY) + 1);
+      if (first < w) ctx.drawImage(lightCv, 0, 0, w - first, 1, first * T, 0, (w - first) * T, Math.ceil(-camY) + 1);
     }
-    const hh = Math.floor(h), mm = Math.floor((h - hh) * 60);
-    document.getElementById('hud').innerHTML = `Terrarium <span>(prototyp)</span> Â· ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} Â· mieszkaĹ„cĂłw: <span>${people.length}</span> Â· chat: <span>${huts.filter((u) => u.progress >= 1).length}</span> Â· drewno: <span>${stock.wood}</span> Â· jedzenie: <span>${stock.food}</span> Â· korytarz: <span>${Math.round(100 * digIdx / digPlan.length)}%</span>`;
+    // poświata ogniska
+    const sunCamp = sunAt(H0);
+    if (sunCamp < 0.9) {
+      const fx = sxOf(camp.col * T + 2, camX), fy = groundY(camp.col) - 3 - camY;
+      if (fx > -40 && fx < VW + 40) {
+        ctx.globalCompositeOperation = 'lighter';
+        const k = (1 - sunCamp) * (0.85 + 0.15 * Math.sin(t * 9) * Math.sin(t * 5.1)), g = ctx.createRadialGradient(fx, fy, 0, fx, fy, 34);
+        g.addColorStop(0, `rgba(255,150,60,${0.35 * k})`); g.addColorStop(1, 'rgba(255,120,40,0)');
+        ctx.fillStyle = g; ctx.fillRect(fx - 34, fy - 34, 68, 68);
+        ctx.globalCompositeOperation = 'source-over';
+      }
+    }
+    planetTimer -= dt / SPEED;
+    if (showPlanet && planetTimer <= 0) { drawPlanet(camX); planetTimer = 0.25; }
+    const hh = Math.floor(H0), mm = Math.floor((H0 - hh) * 60);
+    document.getElementById('hud').innerHTML = `Terrarium <span>(makieta)</span> · w obozie ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} · mieszkańców: <span>${people.length}</span> · chat: <span>${huts.filter((u) => u.progress >= 1).length}</span> · drewno: <span>${stock.wood}</span> · jedzenie: <span>${stock.food}</span><br><small>← → lub przeciąganie: przesuwanie · Spacja: obóz · P: planetka</small>`;
   }
   requestAnimationFrame(frame);
-  window.__akw = { people, stock, huts, get digIdx() { return digIdx; } };
+  window.__ter = { people, stock, huts, setCam: (c) => { camX = wrapX(c * T - VW / 2); } };
 })();
-
