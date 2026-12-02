@@ -185,7 +185,7 @@ ipcMain.on('db', (_e, w, batch) => { try { if (db && w) db.apply(w, batch); } ca
 ipcMain.handle('db:life', (_e, w, id) => { try { return db ? db.life(w, id) : null; } catch (e) { console.error('baza:', e.message); return null; } });
 
 // ---------- kliknięcia w tapetę (krótkie kliknięcie na pustym pulpicie) ----------
-let mouseWas = false, downAt = null;
+let mouseWas = false, downAt = null, panAt = null;
 function pollMouse() {
   if (viewStyle !== 'tapeta' || !view || view.isDestroyed() || paused || !wallpaper || TEST) { mouseWas = false; return; }
   const down = wallpaper.mouseDown();
@@ -196,6 +196,13 @@ function pollMouse() {
       view.webContents.send('click', { fx: (p.x - r.x) / r.w, fy: (p.y - r.y) / r.h });
   }
   mouseWas = down;
+  // przesuwanie świata wciśniętym kółkiem (środkowy przycisk) nad pustym pulpitem
+  const mid = wallpaper.mouseDown(0x04);
+  if (mid) {
+    const p = wallpaper.cursor(), r = physicalRect();
+    if (!panAt) panAt = wallpaper.desktopUnder(p) ? p : false;
+    else if (panAt && (p.x !== panAt.x || p.y !== panAt.y)) { view.webContents.send('pan', { dx: (p.x - panAt.x) / r.w, dy: (p.y - panAt.y) / r.h }); panAt = p; }
+  } else panAt = null;
 }
 
 // ---------- IPC ----------
@@ -215,7 +222,7 @@ app.whenReady().then(() => {
   tray.on('click', () => setStyle(viewStyle === 'okno' ? (settings.lastDesktop || 'tapeta') : 'okno'));
   if (settings.style !== 'off') createView(settings.style); else { viewStyle = 'off'; updateTray(); }
   setInterval(watchdog, 3000);
-  setInterval(pollMouse, 40);
+  setInterval(pollMouse, 20);
   powerMonitor.on('lock-screen', () => { screenLocked = true; updatePause(); });
   powerMonitor.on('unlock-screen', () => { screenLocked = false; updatePause(); });
   screen.on('display-metrics-changed', () => { if (viewStyle === 'tapeta' || viewStyle === 'widzet') setTimeout(() => setStyle(viewStyle), 800); });

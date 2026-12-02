@@ -1947,8 +1947,14 @@
   // kamera tapety: zwykle nad obozem, czasem powoli płynie do kogoś, kto pracuje dalej
   let autoTarget = null, autoCamp = null, autoUntil = 0, skyLook = false;
   const skyThings = () => !!dev.flight;
+  let manualUntil = 0;   // po ręcznym przesunięciu kamera chwilę stoi, potem znów sama zwiedza
+  if (window.terra && window.terra.onPan) window.terra.onPan((m) => {
+    camX = wrapX(camX - m.dx * innerWidth / SCALE); camYOff -= m.dy * innerHeight / SCALE; camYWant = camYOff;
+    manualUntil = performance.now() / 1000 + 120; autoTarget = null; autoUntil = manualUntil;
+  });
   function autoCamera(dt) {
     const now = performance.now() / 1000;
+    if (now < manualUntil) return;
     if (now > autoUntil) {
       const busy = people.filter((p) => ['chopping', 'picking', 'digging', 'building', 'migrate', 'smelting'].includes(p.state));
       const live = camps.filter((c) => c.settled && !c.abandoned);

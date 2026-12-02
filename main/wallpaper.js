@@ -102,8 +102,10 @@ function roundShape(win, pw, ph, frac = 1) {
 }
 
 // Kliknięcia w tapetę: okno leży pod ikonami, więc mysz czytamy bezpośrednio z systemu
-const mouseDown = () => { try { return (w.api.GetAsyncKeyState(0x01) & 0x8000) !== 0; } catch { return false; } };
+const mouseDown = (vk = 0x01) => { try { return (w.api.GetAsyncKeyState(vk) & 0x8000) !== 0; } catch { return false; } };
+// czy pod kursorem jest pulpit (ikony albo tapeta), a nie jakieś okno
+const desktopUnder = (p) => { try { const h = w.api.WindowFromPoint({ x: p.x, y: p.y }); if (!h) return false; const root = w.api.GetAncestor(h, 2); const k = w.className(root || h); return k === 'Progman' || k === 'WorkerW'; } catch { return false; } };
 const cursor = () => { const p = {}; try { w.api.GetCursorPos(p); } catch { } return p; };
 const desktopInFront = () => { try { const fg = w.api.GetForegroundWindow(); return !!fg && (w.className(fg) === 'Progman' || w.className(fg) === 'WorkerW'); } catch { return false; } };
 
-module.exports = { attach, stillAttached, foregroundIsFullscreen, roundShape, mouseDown, cursor, desktopInFront };
+module.exports = { attach, stillAttached, foregroundIsFullscreen, roundShape, mouseDown, cursor, desktopInFront, desktopUnder };

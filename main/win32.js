@@ -29,6 +29,8 @@ const api = {
   ShowWindow: user32.func('bool __stdcall ShowWindow(HWND hwnd, int cmd)'),
   GetAsyncKeyState: user32.func('int16_t __stdcall GetAsyncKeyState(int vKey)'),
   GetCursorPos: user32.func('bool __stdcall GetCursorPos(_Out_ POINT *pt)'),
+  WindowFromPoint: user32.func('HWND __stdcall WindowFromPoint(POINT pt)'),
+  GetAncestor: user32.func('HWND __stdcall GetAncestor(HWND hwnd, uint32_t flags)'),
   IsZoomed: user32.func('bool __stdcall IsZoomed(HWND hwnd)'),
   SetWindowRgn: user32.func('int __stdcall SetWindowRgn(HWND hwnd, void *rgn, bool redraw)'),
   CreateEllipticRgn: gdi32.func('void * __stdcall CreateEllipticRgn(int x1, int y1, int x2, int y2)'),
