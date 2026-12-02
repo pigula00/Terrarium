@@ -49,6 +49,8 @@ Zasady:
   - niebo: balony i samolot; koniec cyklu po ok. 35–45 dniach (ok. tydzień): odlot rakietą, katastrofa (powódź lub wieczna zima) albo wygaśnięcie; potem nowy świat
   - testy: `koniec=odlot|katastrofa|wygasniecie`, `katastrofa=powodz|zima`, `dzienkonca=N`, `reset=sekundy`, `demo=rakieta&lot=60`, `karta=1`, `kameray=px`, `ziarno=N`; z `nieobecnosc` wypisuje DZIEN (krzywa ludności) i STAN
 
+- [x] Dodatki: autostart przy logowaniu (Harmonogram zadań, przełącznik w zasobniku), tapeta pokazuje się od razu, a nadrabianie idzie po chwili; tapeta na wszystkich monitorach jako jeden pas (równo w pionie); kamera tapety sama płynie powoli w jedną stronę (`dryf=px/s`), po ręcznym przesunięciu stoi minutę; wielkie chwile i start rakiety na chwilę ją zatrzymują
+
 ## Jak wznowić pracę
 Przeczytaj ten plik, `git log` pokazuje ostatni działający punkt kontrolny.
 Uruchomienie: skrót `Terrarium.lnk` albo `npm start` (tapeta), `npm run okno` (okno).

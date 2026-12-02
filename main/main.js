@@ -35,9 +35,25 @@ function physicalRect(d = screen.getPrimaryDisplay()) {
 
 // ---------- widoki ----------
 const webPreferences = { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false };
-function load(win, style) {
+// Tapeta na wszystkich monitorach: prostokąt obejmujący wszystkie ekrany (fizyczne piksele i DIP)
+// oraz położenie głównego monitora w oknie (tam stoją kamera, podpisy i karta mieszkańca)
+function wallRect() {
+  const ds = settings.wallAll === false ? [screen.getPrimaryDisplay()] : screen.getAllDisplays(), prim = screen.getPrimaryDisplay();
+  let l = 1e9, t = 1e9, r = -1e9, b = -1e9, dl = 1e9, dt = 1e9, dr = -1e9, db = -1e9;
+  for (const d of ds) {
+    const p = physicalRect(d);
+    l = Math.min(l, p.x); t = Math.min(t, p.y); r = Math.max(r, p.x + p.w); b = Math.max(b, p.y + p.h);
+    dl = Math.min(dl, d.bounds.x); dt = Math.min(dt, d.bounds.y); dr = Math.max(dr, d.bounds.x + d.bounds.width); db = Math.max(db, d.bounds.y + d.bounds.height);
+  }
+  return { x: l, y: t, w: r - l, h: b - t, dip: { x: dl, y: dt, width: dr - dl, height: db - dt }, prim: [prim.bounds.x - dl, prim.bounds.y - dt, prim.bounds.width, prim.bounds.height], d: prim,
+    mons: ds.map((d) => [d.bounds.x - dl, d.bounds.y - dt, d.bounds.width, d.bounds.height].join(',')).join(';') };
+}
+const wallOrPrimary = () => (viewStyle === 'tapeta' ? wallRect() : physicalRect());
+
+function load(win, style, prim, mons) {
   const q = new URLSearchParams(argVal('q') || '');
   q.set('tryb', style);
+  if (prim && settings.wallAll !== false && screen.getAllDisplays().length > 1) { q.set('ekran', prim.join(',')); q.set('ekrany', mons); }
   if (TEST) q.set('test', '1');
   win.loadFile(path.join(ROOT, 'renderer', 'terrarium.html'), { search: q.toString() });
   if (process.argv.includes('--log')) win.webContents.on('console-message', (e) => console.log('[widok]', e.level, e.message));
@@ -62,14 +78,20 @@ function createView(style) {
     view.once('ready-to-show', () => (argVal('zrzut') ? view.showInactive() : view.show()));
     view.on('close', (e) => { if (!quitting) { e.preventDefault(); setStyle(settings.lastDesktop || 'tapeta'); } });
   } else if (style === 'tapeta' && wallpaper) {
-    const r = physicalRect();
-    view = new BrowserWindow({ x: r.d.bounds.x, y: r.d.bounds.y, width: r.d.size.width, height: r.d.size.height, frame: false, thickFrame: false, show: false, skipTaskbar: true, resizable: false, focusable: false, backgroundColor: '#05060a', webPreferences });
-    load(view, style);
-    view.once('ready-to-show', () => {
-      const res = wallpaper.attach(view, r);
-      if (!res.ok) { console.error('tapeta:', res.reason); setStyle('okno'); return; }
-      view.showInactive(); updatePause();
-    });
+    const r = wallRect();
+    view = new BrowserWindow({ ...r.dip, frame: false, thickFrame: false, show: false, skipTaskbar: true, resizable: false, focusable: false, backgroundColor: '#05060a', webPreferences });
+    load(view, style, r.prim, r.mons);
+    const win = view;
+    let tries = 0;
+    // tuż po zalogowaniu pulpit Windows może jeszcze nie istnieć: próbujemy ponownie przez ok. 2 minuty
+    const tryAttach = () => {
+      if (view !== win || win.isDestroyed()) return;
+      const res = wallpaper.attach(win, r);
+      if (res.ok) { win.showInactive(); updatePause(); return; }
+      if (++tries < 60) { setTimeout(tryAttach, 2000); return; }
+      console.error('tapeta:', res.reason); createView('okno');
+    };
+    view.once('ready-to-show', tryAttach);
   } else if (style === 'widzet' || style === 'widzet-wierzch') {
     const onTop = style === 'widzet-wierzch' || !wallpaper;
     const b = widgetBounds();
@@ -128,7 +150,7 @@ async function setStyle(style) {
 function updatePause() {
   if (!view || view.isDestroyed() || viewStyle === 'okno') return;
   const onTop = viewStyle === 'widzet-wierzch';
-  const covered = wallpaper && wallpaper.foregroundIsFullscreen(physicalRect(), onTop);
+  const covered = wallpaper && wallpaper.foregroundIsFullscreen(wallOrPrimary(), onTop);
   const p = argVal('zrzut') ? false : !!(screenLocked || covered);
   if (p !== paused) { paused = p; view.webContents.send('render', { paused: p }); }
 }
@@ -153,7 +175,17 @@ function trayIcon(size = 32) {
   }
   return nativeImage.createFromBitmap(buf, { width: size, height: size });
 }
-const loginArgs = () => (app.isPackaged ? {} : { path: process.execPath, args: [ROOT] });
+// autostart: zadanie Harmonogramu uruchamiane zaraz po zalogowaniu (szybciej niż zwykły autostart)
+const { execFileSync } = require('child_process');
+const TASK = 'Terrarium';
+const autostartOn = () => { try { execFileSync('schtasks', ['/query', '/tn', TASK], { stdio: 'ignore', windowsHide: true }); return true; } catch { return false; } };
+function setAutostart(on) {
+  try {
+    if (on) execFileSync('schtasks', ['/create', '/f', '/sc', 'onlogon', '/rl', 'limited', '/tn', TASK, '/tr', '"' + process.execPath + '" "' + ROOT + '"'], { stdio: 'ignore', windowsHide: true });
+    else execFileSync('schtasks', ['/delete', '/f', '/tn', TASK], { stdio: 'ignore', windowsHide: true });
+  } catch (e) { console.error('autostart:', e.message); }
+  updateTray();
+}
 function updateTray() {
   if (!tray) return;
   const radio = (label, style) => ({ label, type: 'radio', checked: viewStyle === style, click: () => setStyle(style) });
@@ -169,7 +201,8 @@ function updateTray() {
     { type: 'separator' },
     { label: 'Większy widżet', enabled: viewStyle && viewStyle.startsWith('widzet'), click: () => { settings.widgetSize = Math.min(640, (settings.widgetSize || 340) + 60); setStyle(viewStyle); } },
     { label: 'Mniejszy widżet', enabled: viewStyle && viewStyle.startsWith('widzet'), click: () => { settings.widgetSize = Math.max(200, (settings.widgetSize || 340) - 60); setStyle(viewStyle); } },
-    { label: 'Uruchamiaj razem z Windows', type: 'checkbox', checked: app.getLoginItemSettings(loginArgs()).openAtLogin, click: (i) => app.setLoginItemSettings({ ...loginArgs(), openAtLogin: i.checked }) },
+    { label: 'Tapeta na wszystkich monitorach', type: 'checkbox', checked: settings.wallAll !== false, enabled: screen.getAllDisplays().length > 1, click: (i) => { settings.wallAll = i.checked; saveSettings(); if (viewStyle === 'tapeta') setStyle('tapeta'); else updateTray(); } },
+    { label: 'Uruchamiaj razem z Windows', type: 'checkbox', checked: autostartOn(), click: (i) => setAutostart(i.checked) },
     { type: 'separator' },
     { label: 'Zakończ', click: () => app.quit() },
   ]));
@@ -191,7 +224,7 @@ function pollMouse() {
   const down = wallpaper.mouseDown();
   if (down && !mouseWas) downAt = wallpaper.cursor();
   if (!down && mouseWas && downAt) {
-    const p = wallpaper.cursor(), r = physicalRect();
+    const p = wallpaper.cursor(), r = wallRect();
     if (Math.abs(p.x - downAt.x) + Math.abs(p.y - downAt.y) < 8 && p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y < r.y + r.h && wallpaper.desktopInFront())
       view.webContents.send('click', { fx: (p.x - r.x) / r.w, fy: (p.y - r.y) / r.h });
   }
@@ -199,7 +232,7 @@ function pollMouse() {
   // przesuwanie świata wciśniętym kółkiem (środkowy przycisk) nad pustym pulpitem
   const mid = wallpaper.mouseDown(0x04);
   if (mid) {
-    const p = wallpaper.cursor(), r = physicalRect();
+    const p = wallpaper.cursor(), r = wallRect();
     if (!panAt) panAt = wallpaper.desktopUnder(p) ? p : false;
     else if (panAt && (p.x !== panAt.x || p.y !== panAt.y)) { view.webContents.send('pan', { dx: (p.x - panAt.x) / r.w, dy: (p.y - panAt.y) / r.h }); panAt = p; }
   } else panAt = null;

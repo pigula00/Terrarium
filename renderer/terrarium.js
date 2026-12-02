@@ -35,11 +35,27 @@
   const cv = document.getElementById('c');
   const ctx = cv.getContext('2d');
   let VW = 0, VH = 0;
+  // kilka monitorów: świat rysowany jest na jednym szerokim pasie, a każdy ekran pokazuje swój kawałek
+  // na tej samej wysokości (różnica położenia monitorów w ustawieniach Windows jest pomijana)
+  const MONS = Q.has('ekrany') ? Q.get('ekrany').split(';').map((m) => m.split(',').map(Number)) : null;
+  const MINX = MONS ? Math.min(...MONS.map((m) => m[0])) : 0;
+  const monCvs = MONS ? MONS.map((m) => { const c = document.createElement('canvas'); Object.assign(c.style, { position: 'fixed', left: m[0] + 'px', top: m[1] + 'px', width: m[2] + 'px', height: m[3] + 'px', imageRendering: 'pixelated' }); c.width = Math.ceil(m[2] / SCALE); c.height = Math.ceil(m[3] / SCALE); document.body.insertBefore(c, document.body.firstChild); const x = c.getContext('2d'); x.imageSmoothingEnabled = false; return { m, c, x }; }) : null;
+  if (MONS) cv.style.display = 'none';
+  const toLogical = (x, y) => { if (!MONS) return [x, y]; const m = MONS.find((k) => x >= k[0] && x < k[0] + k[2]) || MONS[0]; return [x - MINX, y - m[1]]; };
   function resize() {
-    VW = Math.ceil(innerWidth / SCALE); VH = Math.ceil(innerHeight / SCALE);
+    VW = Math.ceil((MONS ? Math.max(...MONS.map((m) => m[0] + m[2])) - MINX : innerWidth) / SCALE); VH = Math.ceil((MONS ? Math.max(...MONS.map((m) => m[3])) : innerHeight) / SCALE);
     cv.width = VW; cv.height = VH; ctx.imageSmoothingEnabled = false;
   }
   addEventListener('resize', resize); resize();
+  // tapeta na kilku monitorach: kamera, podpisy i karta trzymają się głównego ekranu (ekran=x,y,szer,wys w pikselach okna)
+  const EKRAN = Q.has('ekran') ? Q.get('ekran').split(',').map(Number) : null;
+  const EL = EKRAN && MONS ? [EKRAN[0] - MINX, 0, EKRAN[2], EKRAN[3]] : EKRAN;   // główny ekran we współrzędnych pasa
+  const FX = () => (EL ? (EL[0] + EL[2] / 2) / SCALE : VW / 2), FY = (k) => (EL ? (EL[1] + EL[3] * k) / SCALE : VH * k), FW = () => (EL ? EL[2] / SCALE : VW);
+  if (EKRAN) {
+    const st = document.createElement('style');
+    st.textContent = `#moment { left: ${EKRAN[0] + EKRAN[2] / 2}px !important; bottom: ${innerHeight - EKRAN[1] - EKRAN[3] * 0.88}px !important; } #card { right: ${innerWidth - EKRAN[0] - EKRAN[2] * 0.97}px !important; top: ${EKRAN[1] + EKRAN[3] * 0.09}px !important; }`;
+    document.head.appendChild(st);
+  }
 
   // ---------- losowość, szum ----------
   let rs = SEED >>> 0;
@@ -1742,7 +1758,7 @@
   }
 
   // ---------- kamera i sterowanie ----------
-  let camX = wrapX((Q.has('kamera') ? Number(Q.get('kamera')) : camp.col) * T - VW / 2), camTarget = null, camY = 0;
+  let camX = wrapX((Q.has('kamera') ? Number(Q.get('kamera')) : camp.col) * T - FX()), camTarget = null, camY = 0;
   let camYOff = Q.has('kameray') ? Number(Q.get('kameray')) : 0, camYWant = camYOff;   // przesunięcie w pionie: w dół pod ziemię, w górę do nieba
   const keys = new Set();
   addEventListener('keydown', (e) => { keys.add(e.key); if (e.key === ' ') { camTarget = camp.col * T - VW / 2; camYOff = camYWant = 0; } if (e.key === 'p' || e.key === 'P') { showPlanet = !showPlanet; pcv.style.display = showPlanet ? '' : 'none'; } });
@@ -1810,11 +1826,13 @@
     console.log('nadrobiono', Math.round(awayS / 60), 'min świata w', Math.round(performance.now() - t0), 'ms');
   }
   const stan = () => JSON.stringify({ dzien: Math.floor((nowS() - worldBorn) / 86400) + 1, pora: SEASONS[season], epoka: eraName(), ludzi: people.length, osady: camps.map((c) => ({ id: c.id, n: residents(c).length, chaty: c.huts.map((u) => (u.big ? 'P' : u.stone ? 'K' : u.ruin ? 'R' : 'D') + (u.progress < 1 ? '?' : '')).join(''), zapasy: c.stock, poziomy: c.dig.levels, kopane: c.dig.idx + '/' + c.dig.plan.length, metalu: c.metalMade, praca: c.buildJob ? (c.buildJob.struct ? c.buildJob.struct.kind : c.buildJob.storey ? 'pietro' : c.buildJob.rebuild ? 'kamien' : 'chata') : '-' })), budowle: builds.map((b) => b.kind + '@' + b.col + (b.progress < 1 ? ':' + b.progress.toFixed(2) : '')), drzew: trees.filter((t) => !t.felled).length + '/' + TREES0, odkrycia: Object.keys(dev) });
-  if (saved) {
+  // nadrabianie dopiero po pierwszej klatce: tapeta pojawia się od razu, a świat dogania czas chwilę później
+  if (saved) setTimeout(() => {
     const away = Q.has('nieobecnosc') ? Number(Q.get('nieobecnosc')) * 3600 : Math.min(MAX_CATCH_S, Math.max(0, (Date.now() - (saved.real || Date.now())) / 1000 * TIME_SCALE));   // test: godziny świata
     catchUp(away);
     if (Q.has('nieobecnosc')) console.log('STAN', stan());
-  }
+    last = performance.now();
+  }, 400);
   updateSeason(nowS());
   if (Q.has('pogoda')) { // test: chmura nad kamerą (burza | deszcz)
     const k = Q.get('pogoda');
@@ -1927,7 +1945,7 @@
   if (window.terra && window.terra.onClick) window.terra.onClick((m) => {
     const x = m.fx * innerWidth, y = m.fy * innerHeight, el = document.elementFromPoint(x, y);
     const b = el && el.closest && el.closest('#card button');
-    if (b) cardButton(b); else if (el && el.closest && el.closest('#card')) cardUntil = performance.now() + 60000; else clickAt(x, y);
+    if (b) cardButton(b); else if (el && el.closest && el.closest('#card')) cardUntil = performance.now() + 60000; else clickAt(...toLogical(x, y));
   });
   setInterval(() => {
     if (!cardOpen) return;
@@ -1955,14 +1973,18 @@
   // kamera tapety: zwykle nad obozem, czasem powoli płynie do kogoś, kto pracuje dalej
   let autoTarget = null, autoCamp = null, autoUntil = 0, skyLook = false;
   const skyThings = () => !!dev.flight;
-  let manualUntil = 0;   // po ręcznym przesunięciu kamera chwilę stoi, potem znów sama zwiedza
+  let manualUntil = 0, baseSm = null;   // po ręcznym przesunięciu kamera chwilę stoi, potem znów sama zwiedza
   if (window.terra && window.terra.onPan) window.terra.onPan((m) => {
     camX = wrapX(camX - m.dx * innerWidth / SCALE); camYOff -= m.dy * innerHeight / SCALE; camYWant = camYOff;
-    manualUntil = performance.now() / 1000 + 120; autoTarget = null; autoUntil = manualUntil;
+    manualUntil = performance.now() / 1000 + 60; autoTarget = null; autoUntil = manualUntil;
   });
+  // gdy nikt nie rusza kamery, płynie ona powoli w jedną stronę dookoła świata (podpis wielkiej chwili lub start rakiety na chwilę ją zatrzymują)
+  const DRIFT = Number(Q.get('dryf') || 3);   // piksele świata na sekundę
+  let focusUntil = 0;
   function autoCamera(dt) {
     const now = performance.now() / 1000;
     if (now < manualUntil) return;
+    if (now > focusUntil) { camYWant = 0; camX = wrapX(camX + DRIFT * dt); return; }
     if (now > autoUntil) {
       const busy = people.filter((p) => ['chopping', 'picking', 'digging', 'building', 'migrate', 'smelting'].includes(p.state));
       const live = camps.filter((c) => c.settled && !c.abandoned);
@@ -1976,9 +1998,9 @@
     }
     // pion: za kimś pod ziemią kamera zjeżdża w dół, czasem unosi się ku niebu
     const under = autoTarget && people.includes(autoTarget) && autoTarget.y > surf[Math.floor(autoTarget.x / T)] * T + 10;
-    const baseY = Math.min(surf[wrapC(Math.floor((camX + VW / 2) / T))], surf[camp.col]) * T - VH * 0.56;
-    camYWant = under ? autoTarget.y - VH * 0.5 - baseY : skyLook ? -VH * 0.4 : 0;
-    const want = (autoTarget ? autoTarget.x : (autoCamp || camps[0]).col * T) - VW * (autoTarget ? 0.5 : 0.55);
+    const baseY = Math.min(surf[wrapC(Math.floor((camX + FX()) / T))], surf[camp.col]) * T - FY(0.56);
+    camYWant = under ? autoTarget.y - FY(0.5) - baseY : skyLook ? -VH * 0.4 : 0;
+    const want = (autoTarget ? autoTarget.x : (autoCamp || camps[0]).col * T) - FX() - (autoTarget ? 0 : FW() * 0.05);
     const d = dWrap(camX, wrapX(want));
     camX = wrapX(camX + d * Math.min(1, dt * 0.15));
   }
@@ -1993,7 +2015,7 @@
       momEl.querySelector('.when').textContent = (shown.recap > 1 ? `Gdy cię nie było (${shown.recap} wydarzeń) · ` : '') + `Dzień ${Math.max(1, Math.floor((shown.t / 1000 - (worldBorn || shown.t / 1000)) / 86400) + 1)} · ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
       momEl.querySelector('.text').textContent = shown.text;
       momEl.classList.add('on');
-      if (shown.col != null && (IS_WALL || MODE === 'okno')) { autoTarget = null; autoCamp = { col: shown.col }; autoUntil = performance.now() / 1000 + 60; if (MODE === 'okno') camTarget = wrapX(shown.col * T - VW / 2); }
+      if (shown.col != null && (IS_WALL || MODE === 'okno')) { autoTarget = null; autoCamp = { col: shown.col }; autoUntil = focusUntil = performance.now() / 1000 + 45; if (MODE === 'okno') camTarget = wrapX(shown.col * T - VW / 2); }
     }
   }
   function frame(now) {
@@ -2014,9 +2036,9 @@
     if (IS_WALL) autoCamera(dt);
     const rk = builds.find((s) => s.kind === 'rocket' && s.launched && nowS() - s.launched < 900);
     if (rk && (IS_WALL || MODE === 'okno')) { // kamera leci za rakietą do nieba
-      const cc = wrapC(Math.floor((camX + VW / 2) / T)), base = Math.min(surf[cc], surf[camp.col]) * T - VH * 0.56;
-      camYWant = groundY(rk.col) - 30 - rocketAlt(rk) - VH * 0.5 - base;
-      if (IS_WALL) { autoTarget = null; autoCamp = { col: rk.col }; autoUntil = performance.now() / 1000 + 30; } else if (!drag) camTarget = wrapX(rk.col * T - VW / 2);
+      const cc = wrapC(Math.floor((camX + FX()) / T)), base = Math.min(surf[cc], surf[camp.col]) * T - FY(0.56);
+      camYWant = groundY(rk.col) - 30 - rocketAlt(rk) - FY(0.5) - base;
+      if (IS_WALL) { autoTarget = null; autoCamp = { col: rk.col }; autoUntil = focusUntil = performance.now() / 1000 + 30; } else if (!drag) camTarget = wrapX(rk.col * T - VW / 2);
     }
     if (keys.has('ArrowLeft')) { camX = wrapX(camX - 120 * Math.min(0.1, dt)); camTarget = null; }
     if (keys.has('ArrowRight')) { camX = wrapX(camX + 120 * Math.min(0.1, dt)); camTarget = null; }
@@ -2025,7 +2047,9 @@
     camYOff += (camYWant - camYOff) * Math.min(1, dt * 0.4);
     if (camTarget != null) { const d = dWrap(camX, camTarget); camX = wrapX(camX + d * Math.min(1, dt * 3)); if (Math.abs(d) < 1) camTarget = null; }
     const centerCol = wrapC(Math.floor((camX + VW / 2) / T));
-    const baseY = Math.min(surf[centerCol], surf[camp.col]) * T - VH * 0.56;
+    const baseRaw = Math.min(surf[wrapC(Math.floor((camX + FX()) / T))], surf[camp.col]) * T - FY(0.56);
+    baseSm = baseSm == null || Math.abs(baseRaw - baseSm) > VH ? baseRaw : baseSm + (baseRaw - baseSm) * Math.min(1, dt * 0.5);   // łagodnie w górę i w dół nad górami
+    const baseY = baseSm;
     camYOff = clamp(camYOff, -VH * 0.9 - baseY, HPX - VH - baseY); camYWant = clamp(camYWant, -VH * 0.9 - baseY, HPX - VH - baseY);
     camY = Math.round(clamp(baseY + camYOff, -VH * 0.9, HPX - VH));
 
@@ -2079,6 +2103,7 @@
     planetTimer -= dt;
     if (showPlanet && planetTimer <= 0) { drawPlanet(camX); planetTimer = 0.25; }
     const hh = Math.floor(H0), mm = Math.floor((H0 - hh) * 60);
+    if (monCvs) for (const k of monCvs) k.x.drawImage(cv, (k.m[0] - MINX) / SCALE, 0, k.c.width, k.c.height, 0, 0, k.c.width, k.c.height);   // kawałki pasa na poszczególne ekrany
     if (IS_WALL) return;   // tapeta bez napisów
     const sum = (k) => camps.reduce((n, c) => n + (c.stock[k] || 0), 0), wd = (nowS() - (worldBorn || nowS())) / 86400;
     document.getElementById('hud').innerHTML = `Terrarium · <span>${SEASONS[season]}</span>, rok ${Math.floor(wd / YEAR_DAYS) + 1} · <span>${eraName()}</span> · wiatr ${Math.round(weather.wind * 100)}%${precipAt(camX + VW / 2) > 0.1 ? (snowsAt(camX + VW / 2) ? ' · śnieg' : ' · deszcz') : ''} · zapasy: drewno ${sum('wood')}, jedzenie ${sum('food')}, kamień ${sum('stone')}, ruda ${sum('ore')}, metal ${sum('metal')}${sum('coal') ? ', węgiel ' + sum('coal') : ''}${sum('gold') ? ', złoto ' + sum('gold') : ''}${sum('crystal') ? ', kryształy ' + sum('crystal') : ''}${powerOn() ? ' · <span>prąd</span>' : ''}<br>w obozie ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} · mieszkańców: <span>${people.length}</span> (starszych: ${people.filter(isElder).length}, dzieci: ${people.filter((p) => p.child).length}) · osad: <span>${camps.filter((c) => c.settled && !c.abandoned).length}</span> · chat: <span>${camps.reduce((n, c) => n + c.huts.filter((u) => u.progress >= 1 && !u.ruin).length, 0)}</span> · grobów: <span>${camps.reduce((n, c) => n + c.graves, 0)}</span> · dzień <span>${Math.floor((nowS() - (worldBorn || nowS())) / 86400) + 1}</span><br><small>strzałki, kółko lub przeciąganie: kamera · kliknij mieszkańca: karta · Spacja: obóz · P: planetka</small>`;
