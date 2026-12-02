@@ -23,7 +23,9 @@ Zasady:
 ## Etapy
 - [x] 0. Porządki: nowy projekt, git, plan
 - [x] 1. Makieta: pierścień z krainami, płaski widok z zawijaniem, planetka, dzień/noc, kilka istot
-- [ ] 2. Życie obozu: zbieranie, rąbanie, kopanie, chaty, ścieżki, narodziny (trwałe, z zapisem)
+- [x] 2. Życie obozu: zbieranie, rąbanie, kopanie, chaty, ścieżki, narodziny (trwałe, z zapisem)
+  - praca tylko gdy czegoś brakuje (jedzenie, opał, drewno na chatę), resztę czasu odpoczynek
+  - zapis co 30 s w `%APPDATA%\terrarium`, nadrabianie do 3 dób nieobecności
 - [ ] 3. Tapeta i widżet w aplikacji (moduły `main/wallpaper.js`, `main/win32.js` już są)
 - [ ] 4. Upływ pokoleń: dzieci, starość, groby, nowe osady, spotkania plemion
 - [ ] 5. Rzadkie wielkie chwile z podpisem i powolny rozwój (narzędzia, uprawy, wioska)

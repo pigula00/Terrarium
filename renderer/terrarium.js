@@ -138,12 +138,28 @@
   const hutSites = [7, 15, 23, -16, 31].map((d) => wrapC(camp.col + d));
   let buildJob = null;
 
+
+  // ---------- gospodarka (tempo dobrane do tygodni obserwacji) ----------
+  const HUT_WOOD = 24;            // drewna na chatę
+  const HUT_BUILD_S = 1500;       // sekund pracy przy budowie
+  const DIG_S = 150;               // sekund kopania jednego kafelka
+  const EAT_EVERY_S = 6 * 3600;   // każdy je raz na 6 godzin
+  const FIRE_WOOD_S = 2 * 3600;   // ognisko zjada 1 drewno na 2 godziny nocy
+  const BIRTH_EVERY_S = 12 * 3600; // najczęściej co 4 godziny
+  const CHILD_GROW_S = 3 * 86400; // dziecko dorasta w 2 dni
+  const BERRY_REGROW_S = 1800;
+  const TREE_REGROW_S = [3600, 7200];
+
   // ---------- pora dnia (zależna od miejsca na pierścieniu) ----------
+  // simNow: czas świata w ms (zwykle równy zegarowi komputera; w trybie testowym może biec szybciej)
   const start = Date.now();
+  let simNow = Date.now();
+  const TEST = FORCE_HOUR != null || SPEED !== 1 || Q.get('zapis') === '0';
   const campHour = () => {
-    if (FORCE_HOUR != null) return (FORCE_HOUR + (Date.now() - start) / 3600000 * SPEED) % 24;
-    const d = new Date(); return (d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600 + (Date.now() - start) / 3600000 * (SPEED - 1)) % 24;
+    if (FORCE_HOUR != null) return (FORCE_HOUR + (simNow - start) / 3600000) % 24;
+    const d = new Date(simNow); return d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600;
   };
+  const nowS = () => simNow / 1000;
   let H0 = campHour();
   const hourAtX = (x) => ((H0 + dWrap(camp.col * T, x) / WPX * 24) % 24 + 24) % 24;
   const sunAt = (h) => sm(5.2, 7.2, h) * (1 - sm(18.3, 20.3, h));
@@ -156,7 +172,7 @@
   const newPerson = (x, child) => people.push({
     x: wrapX(x), y: groundY(Math.floor(wrapX(x) / T)), route: [], state: 'idle', timer: 0, carry: null, face: 1, frame: 0,
     skin: SKIN[rint(0, SKIN.length - 1)], cloth: CLOTH[rint(0, CLOTH.length - 1)], hair: rnd() < 0.5 ? '#2a1a12' : '#5a3a22',
-    child: !!child, grow: child ? 360 : 0, job: null, sitAng: rnd() * 6.28, speed: 9 + rnd() * 4,
+    child: !!child, grow: child ? CHILD_GROW_S : 0, ate: 0, job: null, sitAng: rnd() * 6.28, speed: 9 + rnd() * 4,
   });
   for (let i = 0; i < 7; i++) newPerson(camp.col * T + rint(-24, 24), false);
   newPerson(camp.col * T + 6, true);
@@ -170,34 +186,43 @@
     p.route = route;
   };
 
+  // Praca tylko wtedy, gdy czegoś brakuje; poza tym odpoczynek, spacery, rozmowy przy ognisku.
+  const foodTarget = () => 6 + people.length * 2;
+  const woodTarget = () => 8 + (needHut() ? HUT_WOOD : 0);
+  const beds = () => 6 + huts.filter((u) => u.progress >= 1).length * 3;
+  const needHut = () => !buildJob && huts.length < hutSites.length && people.length >= beds() - 1;
   function pickJob(p) {
-    if (p.child) { p.state = 'play'; routeTo(p, (camp.col + rint(-8, 10)) * T, 0, false); p.timer = 6 + rnd() * 6; return; }
-    if (!buildJob && stock.wood >= 6 && huts.length < hutSites.length) {
-      const col = hutSites[huts.length]; buildJob = { col, hut: { col, progress: 0 } }; huts.push(buildJob.hut); stock.wood -= 6;
+    if (p.child) { p.state = 'play'; routeTo(p, (camp.col + rint(-8, 10)) * T, 0, false); p.timer = 20 + rnd() * 40; return; }
+    if (needHut() && stock.wood >= HUT_WOOD) {
+      const col = hutSites[huts.length]; buildJob = { col, hut: { col, progress: 0 } }; huts.push(buildJob.hut); stock.wood -= HUT_WOOD;
     }
     if (buildJob && !buildJob.who) { buildJob.who = p; p.state = 'build'; routeTo(p, buildJob.col * T + 6, 0, false); return; }
     const r = rnd();
-    if (!digBusy && digIdx < digPlan.length && r < 0.3) {
+    const wantFood = stock.food < foodTarget(), wantWood = stock.wood < woodTarget();
+    if (wantFood && r < 0.5) {
+      const b = bushes.filter((x) => x.berries > 0).map((x) => ({ x, d: Math.abs(dWrap(p.x, x.col * T)) })).sort((a, b2) => a.d - b2.d);
+      if (b.length) { const t = b[rint(0, Math.min(3, b.length - 1))].x; p.job = t; p.state = 'gather'; routeTo(p, t.col * T + 2, 0, false); return; }
+    }
+    if (wantWood && r < 0.75) {
+      const live = trees.filter((t) => t.hp > 0).map((t) => ({ t, d: Math.abs(dWrap(p.x, t.col * T)) })).sort((a, b) => a.d - b.d);
+      if (live.length) { const t = live[rint(0, Math.min(2, live.length - 1))].t; p.job = t; p.state = 'chop'; routeTo(p, t.col * T - 3 * Math.sign(dWrap(p.x, t.col * T) || 1), 0, false); return; }
+    }
+    if (!digBusy && digIdx < digPlan.length && r < 0.4) {
       const d = digPlan[digIdx]; digBusy = p; p.job = d; p.state = 'dig';
       if (d.ladder) routeTo(p, d.c * T + 2, d.r * T, d.r > shaftTop);
       else routeTo(p, (d.c + 1) * T + 2, floorRow * T, true);
       return;
     }
-    const live = trees.filter((t) => t.hp > 0).map((t) => ({ t, d: Math.abs(dWrap(p.x, t.col * T)) })).sort((a, b) => a.d - b.d);
-    if (r < 0.62 && live.length) {
-      const t = live[rint(0, Math.min(2, live.length - 1))].t;
-      p.job = t; p.state = 'chop'; routeTo(p, t.col * T - 3 * Math.sign(dWrap(p.x, t.col * T) || 1), 0, false); return;
-    }
-    const b = bushes.filter((x) => x.berries > 0).map((x) => ({ x, d: Math.abs(dWrap(p.x, x.col * T)) })).sort((a, b2) => a.d - b2.d);
-    if (r < 0.85 && b.length) { const t = b[rint(0, Math.min(3, b.length - 1))].x; p.job = t; p.state = 'gather'; routeTo(p, t.col * T + 2, 0, false); return; }
-    p.state = 'wander'; routeTo(p, p.x + rint(-60, 60), 0, false); p.timer = 2 + rnd() * 4;
+    // wolny czas: spacer albo odpoczynek przy obozie
+    if (r < 0.7) { p.state = 'wander'; routeTo(p, p.x + rint(-80, 80), 0, false); p.timer = 30 + rnd() * 90; }
+    else { p.state = 'wander'; routeTo(p, camp.col * T + rint(-20, 20), 0, false); p.timer = 120 + rnd() * 300; }
   }
 
   function arrive(p) {
     const s = p.state;
-    if (s === 'chop') { p.state = 'chopping'; p.timer = 5; }
-    else if (s === 'gather') { p.state = 'picking'; p.timer = 3; }
-    else if (s === 'dig') { p.state = 'digging'; p.timer = 4; }
+    if (s === 'chop') { p.state = 'chopping'; p.timer = 60 + rnd() * 60; }
+    else if (s === 'gather') { p.state = 'picking'; p.timer = 25 + rnd() * 20; }
+    else if (s === 'dig') { p.state = 'digging'; p.timer = DIG_S; }
     else if (s === 'build') { p.state = 'building'; }
     else if (s === 'carry') { if (p.carry === 'wood') stock.wood++; if (p.carry === 'food') stock.food++; p.carry = null; p.state = 'idle'; }
     else if (s === 'home') p.state = 'rest';
@@ -213,12 +238,12 @@
       if (t.hp <= 0 && !t.felled) {
         t.felled = true;
         for (let y = t.top - t.r; y <= t.base; y++) for (let dx = -t.r; dx <= t.r; dx++) { const v = at(t.col + dx, y); if (v === TRUNK || v === LEAF || v === PINE) set(t.col + dx, y, AIR); }
-        t.regrowAt = performance.now() / 1000 + 300 + rnd() * 300;
+        t.regrowAt = nowS() + TREE_REGROW_S[0] + rnd() * (TREE_REGROW_S[1] - TREE_REGROW_S[0]);
       }
       p.carry = 'wood'; p.state = 'carry'; home();
     }
     if (p.state === 'picking' && p.timer <= 0) {
-      const b = p.job; if (b.berries > 0) b.berries--; if (b.berries <= 0) b.empty = performance.now() / 1000;
+      const b = p.job; if (b.berries > 0) b.berries--; if (b.berries <= 0) b.empty = nowS();
       p.carry = 'food'; p.state = 'carry'; home();
     }
     if (p.state === 'digging' && p.timer <= 0) {
@@ -229,7 +254,7 @@
     }
     if (p.state === 'building') {
       const hut = buildJob && buildJob.hut;
-      if (hut) { hut.progress = Math.min(1, hut.progress + dt / 40); if (hut.progress >= 1) { buildJob = null; p.state = 'idle'; } } else p.state = 'idle';
+      if (hut) { hut.progress = Math.min(1, hut.progress + dt / HUT_BUILD_S); if (hut.progress >= 1) { buildJob = null; p.state = 'idle'; } } else p.state = 'idle';
     }
   }
 
@@ -252,9 +277,9 @@
     return true;
   }
 
-  let lastBirth = performance.now() / 1000;
+  let lastBirth = nowS(), fireAcc = 0, fireLit = true;
   function simulate(dt) {
-    const h = H0, night = h >= 21 || h < 5.5, evening = h >= 19 && h < 21, now = performance.now() / 1000;
+    const h = H0, night = h >= 21 || h < 5.5, evening = h >= 19 && h < 21, now = nowS();
     for (const p of people) {
       if (p.child) { p.grow -= dt; if (p.grow <= 0) p.child = false; }
       if (night || evening) {
@@ -271,12 +296,48 @@
       }
     }
     for (const t of trees) if (t.felled && now > t.regrowAt) {
-      let c = rint(0, TW - 1), k = 0; while (!okTree(c) && k++ < 60) c = rint(0, TW - 1);
+      // las odrasta w pobliżu wyciętego drzewa
+      let c = wrapC(t.col + rint(-6, 6)), k = 0; while (!okTree(c) && k++ < 60) c = wrapC(t.col + rint(-12, 12));
       trees.splice(trees.indexOf(t), 1); if (okTree(c)) plantTree(c); break;
     }
-    for (const b of bushes) if (b.berries <= 0 && now - b.empty > 120) b.berries = 3;
+    for (const b of bushes) if (b.berries <= 0 && now - b.empty > BERRY_REGROW_S) b.berries = 3;
     const cap = 7 + huts.filter((u) => u.progress >= 1).length * 3;
-    if (people.length < cap && stock.food >= 4 && now - lastBirth > 240 / SPEED) { stock.food -= 4; lastBirth = now; newPerson(camp.col * T + rint(-6, 6), true); }
+    if (people.length < cap && stock.food >= 10 && now - lastBirth > BIRTH_EVERY_S) { stock.food -= 6; lastBirth = now; newPerson(camp.col * T + rint(-6, 6), true); }
+    // jedzenie i opał
+    for (const p of people) { p.ate += dt; if (p.ate >= EAT_EVERY_S) { p.ate = 0; if (stock.food > 0) stock.food--; } }
+    if (night || evening) { fireAcc += dt; if (fireAcc >= FIRE_WOOD_S) { fireAcc = 0; if (stock.wood > 0) stock.wood--; } }
+    fireLit = stock.wood > 0 || !(night || evening);
+  }
+
+  // ---------- zapis świata ----------
+  const SAVE_KEY = 'terrarium-swiat-v1';
+  const b64 = { enc: (u8) => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); }, dec: (str) => Uint8Array.from(atob(str), (c) => c.charCodeAt(0)) };
+  function saveWorld() {
+    if (TEST) return;
+    const data = {
+      v: 1, seed: SEED, savedAt: simNow, digIdx, stock, lastBirth, fireAcc,
+      tile: b64.enc(tile), wall: b64.enc(wall), traffic: Array.from(traffic, (v) => Math.round(v)),
+      trees: trees.map((t) => ({ col: t.col, base: t.base, h: t.h, r: t.r, hp: t.hp, top: t.top, pine: t.pine, felled: !!t.felled, regrowAt: t.regrowAt || 0 })),
+      bushes, huts, buildJob: buildJob ? { col: buildJob.col } : null,
+      people: people.map((p) => ({ x: p.x, skin: p.skin, cloth: p.cloth, hair: p.hair, child: p.child, grow: p.grow, ate: p.ate, sitAng: p.sitAng, speed: p.speed })),
+    };
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify(data)); } catch (e) { console.error('zapis', e); }
+  }
+  function loadWorld() {
+    if (TEST) return null;
+    let d; try { d = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null'); } catch { d = null; }
+    if (!d || d.v !== 1 || d.seed !== SEED) return null;
+    const off = Q.has('nieobecnosc') ? Number(Q.get('nieobecnosc')) * 3600 : 0; // test: przesunięcie wszystkich czasów
+    d.lastBirth -= off; for (const t of d.trees) if (t.regrowAt) t.regrowAt -= off; for (const b of d.bushes) if (b.empty) b.empty -= off;
+    tile.set(b64.dec(d.tile)); wall.set(b64.dec(d.wall)); d.traffic.forEach((v, i) => { traffic[i] = v; });
+    trees.length = 0; trees.push(...d.trees);
+    bushes.length = 0; bushes.push(...d.bushes);
+    huts.length = 0; huts.push(...d.huts);
+    buildJob = d.buildJob ? { col: d.buildJob.col, hut: huts.find((u) => u.col === d.buildJob.col) } : null;
+    digIdx = d.digIdx; Object.assign(stock, d.stock); lastBirth = d.lastBirth; fireAcc = d.fireAcc || 0;
+    people.length = 0;
+    for (const q of d.people) { newPerson(q.x, q.child); Object.assign(people[people.length - 1], q, { y: groundY(Math.floor(q.x / T)) }); }
+    return d.savedAt - (Q.has('nieobecnosc') ? Number(Q.get('nieobecnosc')) * 3600000 : 0); // test: udawana nieobecność w godzinach
   }
 
   // ---------- grafika kafelków (cały świat w jednym buforze) ----------
@@ -467,7 +528,7 @@
     }
     const src = (c, y, l) => { const i = y * TW + wrapC(c); if (y >= 0 && y < TH && l > light[i]) { light[i] = l; q.push(i); } };
     for (let i = 0; i < tile.length; i++) if (tile[i] === TORCH) src(i % TW, (i / TW) | 0, 1);
-    src(camp.col, surf[camp.col] - 1, 1);
+    if (fireLit) src(camp.col, surf[camp.col] - 1, 1);
     for (const u of huts) if (u.progress >= 1) src(u.col + 1, surf[u.col] - 2, 0.6);
     while (q.length) {
       const i = q.pop(), x = i % TW, y = (i / TW) | 0, nl = light[i] - (SOLID.has(tile[i]) ? 0.22 : 0.075);
@@ -546,12 +607,26 @@
   if (!showPlanet) pcv.style.display = 'none';
 
   // ---------- pętla ----------
+  const savedAt = loadWorld();
+  if (savedAt) {
+    // nadrabianie czasu, gdy aplikacja była zamknięta (maks. 3 doby, krok 2 s)
+    const away = Math.min(3 * 86400, Math.max(0, (Date.now() - savedAt) / 1000));
+    simNow = Date.now() - away * 1000;
+    const t0 = performance.now();
+    for (let k = 0; k < away; k += 2) { simNow += 2000; H0 = campHour(); simulate(2); }
+    simNow = Date.now();
+    console.log('nadrobiono', Math.round(away / 60), 'min w', Math.round(performance.now() - t0), 'ms');
+  }
   paintAll(); computeLight();
+  setInterval(saveWorld, 30000);
+  addEventListener('beforeunload', saveWorld);
   let last = performance.now(), lightTimer = 0;
   function frame(now) {
     requestAnimationFrame(frame);
     const dt = Math.min(0.1, (now - last) / 1000) * SPEED; last = now;
     const t = now / 1000;
+    simNow += dt * 1000;
+    if (!TEST && Math.abs(simNow - Date.now()) > 5000) simNow = Date.now(); // np. po uśpieniu komputera
     H0 = campHour();
     simulate(dt);
     paintDirty();
@@ -566,7 +641,7 @@
     drawWater(camX, camY, t);
     const campNight = H0 >= 19.5 || H0 < 6;
     for (const u of huts) drawHut(u, camX, camY, campNight);
-    drawFire(camX, camY, t, campNight);
+    if (fireLit) drawFire(camX, camY, t, campNight);
     for (const p of people) drawPerson(p, camX, camY, t);
     lightTimer -= dt / SPEED;
     if (lightTimer <= 0) { computeLight(); lightTimer = 0.5; }
@@ -579,7 +654,7 @@
     }
     // poświata ogniska
     const sunCamp = sunAt(H0);
-    if (sunCamp < 0.9) {
+    if (sunCamp < 0.9 && fireLit) {
       const fx = sxOf(camp.col * T + 2, camX), fy = groundY(camp.col) - 3 - camY;
       if (fx > -40 && fx < VW + 40) {
         ctx.globalCompositeOperation = 'lighter';
@@ -595,5 +670,5 @@
     document.getElementById('hud').innerHTML = `Terrarium <span>(makieta)</span> · w obozie ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} · mieszkańców: <span>${people.length}</span> · chat: <span>${huts.filter((u) => u.progress >= 1).length}</span> · drewno: <span>${stock.wood}</span> · jedzenie: <span>${stock.food}</span><br><small>← → lub przeciąganie: przesuwanie · Spacja: obóz · P: planetka</small>`;
   }
   requestAnimationFrame(frame);
-  window.__ter = { people, stock, huts, setCam: (c) => { camX = wrapX(c * T - VW / 2); } };
+  window.__ter = { save: saveWorld, people, stock, huts, setCam: (c) => { camX = wrapX(c * T - VW / 2); } };
 })();

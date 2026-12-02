@@ -17,6 +17,7 @@ app.whenReady().then(() => {
   win.once('ready-to-show', () => (shot ? win.showInactive() : win.show()));
   if (process.argv.includes('--log')) win.webContents.on('console-message', (e) => console.log('[okno]', e.level, e.message));
   if (shot) setTimeout(async () => {
+    await win.webContents.executeJavaScript('window.__ter && window.__ter.save()').catch(() => {});
     const img = await win.webContents.capturePage();
     fs.writeFileSync(shot, img.toPNG());
     console.log('ZRZUT', shot);
