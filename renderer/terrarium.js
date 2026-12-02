@@ -1510,7 +1510,7 @@
     planetTimer -= dt;
     if (showPlanet && planetTimer <= 0) { drawPlanet(camX); planetTimer = 0.25; }
     const hh = Math.floor(H0), mm = Math.floor((H0 - hh) * 60);
-    if (IS_WALL) { const el = document.getElementById('cap'); const nc = camps.filter((c) => c.settled && !c.abandoned).length; el.textContent = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} · ${SEASONS[season]} · ${eraName()} · mieszkańców: ${people.length}${nc > 1 ? ' · osad: ' + nc : ''}`; return; }
+    if (IS_WALL) return;   // tapeta bez napisów
     const sum = (k) => camps.reduce((n, c) => n + (c.stock[k] || 0), 0), wd = (nowS() - (worldBorn || nowS())) / 86400;
     document.getElementById('hud').innerHTML = `Terrarium · <span>${SEASONS[season]}</span>, rok ${Math.floor(wd / YEAR_DAYS) + 1} · <span>${eraName()}</span> · wiatr ${Math.round(weather.wind * 100)}%${precipAt(camX + VW / 2) > 0.1 ? (snowsAt(camX + VW / 2) ? ' · śnieg' : ' · deszcz') : ''} · zapasy: drewno ${sum('wood')}, jedzenie ${sum('food')}, kamień ${sum('stone')}, ruda ${sum('ore')}, metal ${sum('metal')}${powerOn() ? ' · <span>prąd</span>' : ''}<br>w obozie ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} · mieszkańców: <span>${people.length}</span> (starszych: ${people.filter(isElder).length}, dzieci: ${people.filter((p) => p.child).length}) · osad: <span>${camps.filter((c) => c.settled && !c.abandoned).length}</span> · chat: <span>${camps.reduce((n, c) => n + c.huts.filter((u) => u.progress >= 1 && !u.ruin).length, 0)}</span> · grobów: <span>${camps.reduce((n, c) => n + c.graves, 0)}</span> · dzień <span>${Math.floor((nowS() - (worldBorn || nowS())) / 86400) + 1}</span><br><small>← → lub przeciąganie: przesuwanie · Spacja: obóz · P: planetka</small>`;
   }

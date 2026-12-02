@@ -80,10 +80,13 @@ function foregroundIsFullscreen(rect, ignoreMaximized = false) {
     const fg = w.api.GetForegroundWindow();
     if (!fg) return false;
     if (IGNORE.has(w.className(fg))) return false;
-    if (!ignoreMaximized && w.api.IsZoomed(fg)) return true;
+    // pauza tylko wtedy, gdy okno na pierwszym planie zasłania prawie cały ekran z tapetą
+    // (zmaksymalizowane okno na innym monitorze nie wstrzymuje tapety)
     const r = {};
     if (!w.api.GetWindowRect(fg, r)) return false;
-    return r.left <= rect.x && r.top <= rect.y && r.right >= rect.x + rect.w && r.bottom >= rect.y + rect.h;
+    const ox = Math.max(0, Math.min(r.right, rect.x + rect.w) - Math.max(r.left, rect.x));
+    const oy = Math.max(0, Math.min(r.bottom, rect.y + rect.h) - Math.max(r.top, rect.y));
+    return ox * oy >= rect.w * rect.h * (ignoreMaximized ? 0.99 : 0.88);
   } catch { return false; }
 }
 
