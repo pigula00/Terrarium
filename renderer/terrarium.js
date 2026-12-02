@@ -1300,8 +1300,17 @@
   // deszcz, śnieg, spadające liście i błyskawice
   const drops = Array.from({ length: 500 }, () => ({ x: Math.random() * 900, y: Math.random() * 500, k: Math.random(), v: 0.7 + Math.random() * 0.6 }));
   let flash = 0, bolt = null;
+  let wCamX = null, wCamY = 0;
   function drawWeather(camX, camY, dt) {
     const W = weather, wind = W.wind * W.dir;
+    // krople i płatki należą do świata: gdy kamera się przesuwa, zostają na swoim miejscu
+    const mx = wCamX == null ? 0 : dWrap(wCamX, camX), my = wCamX == null ? 0 : camY - wCamY;
+    wCamX = camX; wCamY = camY;
+    const SW = VW + 24, SH = VH + 40;
+    if (mx || my) {
+      for (const d of drops) { d.x = ((d.x - mx + 12) % SW + SW) % SW - 12; d.y = ((d.y - my + 40) % SH + SH) % SH - 40; }
+      if (bolt) for (const b of bolt) { b[0] -= mx; b[2] -= mx; b[1] -= my; b[3] -= my; }
+    }
     for (const d of drops) {
       const wx = camX + d.x, inten = precipAt(wx), snow = snowsAt(wx);
       const leaf = inten < 0.05 && season === 2 && look.fall > 0.3 && W.wind > 0.25 && d.k < 0.04;
@@ -2041,8 +2050,8 @@
     blitWrapped(lightCv, TW, T, camX, camY);
     if (camY < 0) { // nad górną krawędzią świata: ta sama ciemność co w najwyższym wierszu
       const sx = wrapX(camX) / T, w = VW / T, first = Math.min(w, TW - sx);
-      ctx.drawImage(lightCv, sx, 0, first, 1, 0, 0, first * T, Math.ceil(-camY) + 1);
-      if (first < w) ctx.drawImage(lightCv, 0, 0, w - first, 1, first * T, 0, (w - first) * T, Math.ceil(-camY) + 1);
+      ctx.drawImage(lightCv, sx, 0, first, 1, 0, 0, first * T, -camY);
+      if (first < w) ctx.drawImage(lightCv, 0, 0, w - first, 1, first * T, 0, (w - first) * T, -camY);
     }
     // poświata ogniska
     const sunCamp = sunAt(H0);
