@@ -53,6 +53,7 @@ function widgetBounds() {
 
 function createView(style) {
   closeView();
+  if (TEST) return createTestView(style);
   viewStyle = style;
   paused = null;
   if (style === 'okno') {
@@ -91,6 +92,16 @@ function createView(style) {
   }
   if (view) view.on('closed', () => { view = null; });
   updateTray();
+}
+
+// Okno testowe: rysuje ten sam widok, ale daleko poza ekranem (nie przeszkadza przy pracy)
+function createTestView(style) {
+  viewStyle = style; paused = false;
+  const widget = style.startsWith('widzet'), size = widget ? { width: settings.widgetSize || 340, height: settings.widgetSize || 340 } : style === 'tapeta' ? { width: 2560, height: 1440 } : { width: 1600, height: 900 };
+  view = new BrowserWindow({ ...size, x: -32000, y: -32000, frame: false, show: false, skipTaskbar: true, focusable: false, transparent: widget, backgroundColor: widget ? '#00000000' : '#05060a', webPreferences });
+  load(view, style);
+  view.once('ready-to-show', () => { view.setPosition(-32000, -32000); view.showInactive(); });
+  view.on('closed', () => { view = null; });
 }
 
 function applyWidgetShape() {

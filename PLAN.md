@@ -28,9 +28,9 @@ Zasady:
   - zapis co 30 s w `%APPDATA%\terrarium`, nadrabianie do 3 dób nieobecności
 - [x] 3. Tapeta i widżet w aplikacji: ikona w zasobniku, tapeta pod ikonami, widżet na pulpicie / na wierzchu, okno; wstrzymanie rysowania, gdy pulpit jest zasłonięty
 - [x] 4. Upływ pokoleń: życie 18–30 dni, siwi starsi z laską, groby przy osadzie, nowe osady (wędrówka grupy), odwiedziny, ruiny opuszczonych osad, odnawianie lasu i zarastanie ścieżek
-- [ ] 5. Rzadkie wielkie chwile z podpisem i powolny rozwój (narzędzia, uprawy, wioska)
+- [x] 5. Rzadkie wielkie chwile z podpisem (kamera płynie na miejsce, streszczenie po nieobecności) i powolny rozwój: pola (dzień 3), kamienne domy (6), totem (9), łodzie i rybacy (12)
 
 ## Jak wznowić pracę
 Przeczytaj ten plik, `git log` pokazuje ostatni działający punkt kontrolny.
 Uruchomienie: skrót `Terrarium.lnk` albo `npm start` (tapeta), `npm run okno` (okno).
-Testy: `electron . --test --styl=widzet --zrzut=plik.png --po=7` (osobny folder danych).
+Testy (okno poza ekranem): `electron . --test --styl=widzet --zrzut=plik.png --po=7` (osobny folder danych).

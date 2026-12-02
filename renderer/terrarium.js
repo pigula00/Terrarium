@@ -122,7 +122,7 @@
   };
   const camps = [];
   // drzewa nie rosną przy ognisku, szybie ani na miejscach pod chaty
-  const nearCamp = (c) => (camps.length ? camps : [camp]).some((k) => { const d = Math.round(dWrap(k.col * T, c * T) / T); return Math.abs(d) < 5 || (d >= -9 && d <= -5) || [7, 15, 23, -16, 31].some((o) => Math.abs(d - o) <= 4); });
+  const nearCamp = (c) => (camps.length ? camps : [camp]).some((k) => { const d = Math.round(dWrap(k.col * T, c * T) / T); return Math.abs(d) < 5 || (d >= -9 && d <= -5) || [7, 15, 23, -16, 31].some((o) => Math.abs(d - o) <= 4) || (d >= 33 && d <= 47); });
   const okTree = (c) => at(c, surf[c]) === GRASS && at(c, surf[c] - 1) === AIR && !nearCamp(c) && !trees.some((t) => Math.abs(dWrap(t.col * T, c * T)) < 4 * T) && surf[c] < SEA;
   for (let c = 0; c < TW; c++) {
     const b = biomeOf[c], p = b === B.LAS ? 0.3 : b === B.LAKA ? 0.06 : b === B.GORY ? 0.12 : 0;
@@ -146,6 +146,26 @@
   const TREE_REGROW_S = [3600, 7200];
   const FOUND_EVERY_S = 2 * 86400;  // nowa osada najwyżej raz na 2 dni z jednego obozu
   const HUT_OFFSETS = [7, 15, 23, -16, 31];
+  const FIELD_OFFSETS = [36, 38, 40, 42, 44];   // poletka na prawo od chat
+  const CROP_GROW_S = 8 * 3600;                // zboże dojrzewa 8 godzin
+  const TOTEM_OFFSET = 3;
+  // kolejne odkrycia (dni od powstania świata) – każde widać na ekranie
+  const DEVS = [
+    { id: 'farming', day: 3, min: 12, text: 'Ktoś wetknął w ziemię garść nasion i doczekał się plonów. Przy osadach powstają pierwsze pola.' },
+    { id: 'stone', day: 6, min: 20, text: 'Mieszkańcy nauczyli się układać kamienie. Nowe domy mają kamienne ściany i czerwone dachy.' },
+    { id: 'totem', day: 9, min: 25, text: 'W najstarszej osadzie wzniesiono wielki totem. Wieczorami zbierają się przy nim wszyscy.' },
+    { id: 'boats', day: 12, min: 25, text: 'Z wydrążonego pnia powstała pierwsza łódź. Rybacy wypływają na wodę.' },
+  ];
+  const dev = {};
+  let worldBorn = null;          // ustawiane przy starcie świata
+  const moments = [];            // [{ t, text, col }]
+  let momentQueue = [];
+  function moment(text, col) {
+    const m = { t: simNow, text, col: col == null ? null : wrapC(col) };
+    moments.push(m); if (moments.length > 60) moments.shift();
+    if (!catchingUp) momentQueue.push(m);
+  }
+  let catchingUp = false;
   const GRAVE_OFFSETS = [-10, -11, -12, -13, -19, -20, -21, -22, -23, -24, -25, -26];
 
   // ---------- pora dnia (zależna od miejsca na pierścieniu) ----------
@@ -164,18 +184,36 @@
   const sunAt = (h) => sm(5.2, 7.2, h) * (1 - sm(18.3, 20.3, h));
 
   // ---------- osady ----------
+  // plan kopania: szyb i korytarz w stronę lądu (nigdy pod wodę ani przez nią)
+  const isWet = (c) => surf[c] >= SEA - 1 || tile[(surf[c] - 1) * TW + c] === WATER;
   const makeDig = (col) => {
-    const shaftCol = wrapC(col - 7), shaftTop = surf[shaftCol], floorRow = shaftTop + 11, plan = [];
+    let wetL = 0, wetR = 0;
+    for (let k = 1; k <= 40; k++) { if (isWet(wrapC(col - k))) wetL++; if (isWet(wrapC(col + k))) wetR++; }
+    const dir = wetL > wetR ? 1 : -1;                       // kopiemy tam, gdzie mniej wody
+    const shaftCol = wrapC(col + dir * 7), shaftTop = surf[shaftCol], floorRow = shaftTop + 11, plan = [];
+    const ok = (c, r) => !isWet(c) && tile[r * TW + c] !== WATER && r > surf[c] + 1;
     for (let r = shaftTop; r < floorRow; r++) plan.push({ c: shaftCol, r, ladder: true });
-    for (let k = 1; k <= 24; k++) { plan.push({ c: wrapC(shaftCol - k), r: floorRow - 1 }); plan.push({ c: wrapC(shaftCol - k), r: floorRow - 2 }); }
-    for (let k = 24; k <= 30; k++) for (let r = floorRow - 1; r >= floorRow - 4; r--) plan.push({ c: wrapC(shaftCol - k), r });
-    return { shaftCol, shaftTop, floorRow, plan, idx: 0 };
+    for (let k = 1; k <= 24; k++) { const c = wrapC(shaftCol + dir * k); if (!ok(c, floorRow - 2)) break; plan.push({ c, r: floorRow - 1 }); plan.push({ c, r: floorRow - 2 }); }
+    return { shaftCol, shaftTop, floorRow, plan, idx: 0, dir };
   };
+  // najbliższy brzeg wody (do łowienia ryb)
+  function findShore(col) {
+    for (let d = 0; d <= 70; d++) for (const sg of [1, -1]) {
+      const c = wrapC(col + sg * d);
+      if (tile[(surf[c] - 1) * TW + c] === WATER || tile[SEA * TW + c] === WATER) {
+        let land = c; for (let k = 0; k < 20; k++) { land = wrapC(land - sg); if (tile[(surf[land] - 1) * TW + land] !== WATER && surf[land] < SEA) break; }
+        let wy = 0; while (wy < TH && tile[wy * TW + c] !== WATER) wy++;
+        return { land, water: c, dir: sg, wy };
+      }
+    }
+    return null;
+  }
   function makeCamp(col, settled) {
     const c = {
       id: camps.length ? Math.max(...camps.map((x) => x.id)) + 1 : 0, col, settled, founded: nowS(),
       stock: { wood: 0, food: settled ? 4 : 6 }, huts: [], hutSites: HUT_OFFSETS.map((d) => wrapC(col + d)), buildJob: null,
       lastBirth: nowS(), fireAcc: 0, fireLit: settled, lastFound: nowS(), dig: makeDig(col), digBusy: null, graves: 0, empty: 0, abandoned: false,
+      fields: [], totem: null, shore: findShore(col), boat: null,
     };
     camps.push(c);
     return c;
@@ -227,7 +265,24 @@
     if (needHut(c, n) && c.stock.wood >= HUT_WOOD) {
       const col = c.hutSites[c.huts.length]; c.buildJob = { col, hut: { col, progress: 0 } }; c.huts.push(c.buildJob.hut); c.stock.wood -= HUT_WOOD;
     }
-    if (!elder && c.buildJob && !c.buildJob.who) { c.buildJob.who = p; p.state = 'build'; routeTo(p, c.buildJob.col * T + 6, 0, false); return; }
+    // kamienne domy: przebudowa drewnianych chat
+    if (dev.stone && !c.buildJob && c.stock.wood >= 10) {
+      const old = c.huts.find((u) => u.progress >= 1 && !u.stone && !u.ruin);
+      if (old) { c.buildJob = { col: old.col, hut: old, rebuild: true }; old.rebuild = 0; c.stock.wood -= 10; }
+    }
+    // totem w najstarszej osadzie
+    if (dev.totem && c === camps[0] && !c.totem && !c.buildJob) { c.totem = { col: wrapC(c.col + TOTEM_OFFSET), progress: 0 }; c.buildJob = { col: c.totem.col, totem: true }; }
+    if (!elder && c.buildJob && !c.buildJob.who) { c.buildJob.who = p; p.state = 'build'; routeTo(p, c.buildJob.col * T + (c.buildJob.totem ? 2 : 6), 0, false); return; }
+    // pola: zasiać, gdy puste; zebrać, gdy dojrzałe
+    if (dev.farming && !elder) {
+      if (c.fields.length < FIELD_OFFSETS.length && c.stock.food >= 2 && rnd() < 0.3) c.fields.push({ col: wrapC(c.col + FIELD_OFFSETS[c.fields.length]), planted: 0, worker: null });
+      const ripe = c.fields.find((fl) => !fl.worker && fl.planted && nowS() - fl.planted >= CROP_GROW_S);
+      const empty = c.fields.find((fl) => !fl.worker && !fl.planted);
+      const fl = ripe || empty;
+      if (fl && rnd() < 0.6) { fl.worker = p; p.job = fl; p.state = ripe ? 'harvest' : 'sow'; routeTo(p, fl.col * T + 2, 0, false); return; }
+    }
+    // łowienie ryb z łodzi
+    if (dev.boats && c.shore && !c.boat && !elder && rnd() < 0.15) { c.boat = { who: p, phase: 'go' }; p.state = 'fish'; routeTo(p, c.shore.land * T + 2, 0, false); return; }
     const r = rnd() * (elder ? 1.8 : 1);
     const wantFood = c.stock.food < 6 + n * 2, wantWood = c.stock.wood < 8 + (needHut(c, n) ? HUT_WOOD : 0);
     if (wantFood && r < 0.5) {
@@ -242,7 +297,7 @@
     if (!c.digBusy && D.idx < D.plan.length && r < 0.4) {
       const d = D.plan[D.idx]; c.digBusy = p; p.job = d; p.state = 'dig';
       if (d.ladder) routeTo(p, d.c * T + 2, d.r * T, d.r > D.shaftTop);
-      else routeTo(p, (d.c + 1) * T + 2, D.floorRow * T, true);
+      else routeTo(p, (d.c - (D.dir || -1)) * T + 2, D.floorRow * T, true);
       return;
     }
     // odwiedziny w sąsiedniej osadzie
@@ -261,8 +316,14 @@
     else if (s === 'build') { p.state = 'building'; }
     else if (s === 'carry') { if (p.carry === 'wood') c.stock.wood++; if (p.carry === 'food') c.stock.food++; p.carry = null; p.state = 'idle'; }
     else if (s === 'home') p.state = 'rest';
-    else if (s === 'migrate') { if (!c.settled) { c.settled = true; c.fireLit = true; c.founded = nowS(); } p.state = 'idle'; }
+    else if (s === 'migrate') { if (!c.settled) { c.settled = true; c.fireLit = true; c.founded = nowS(); moment(c.id === 1 ? 'Grupa mieszkańców dotarła na nowe ziemie i rozpaliła ognisko. Powstała druga osada.' : 'Wędrowcy rozpalili ognisko w nowym miejscu. Powstała kolejna osada.', c.col); } p.state = 'idle'; }
     else if (s === 'visit') { p.state = 'visiting'; }
+    else if (s === 'sow') { p.state = 'sowing'; p.timer = 90 + rnd() * 60; }
+    else if (s === 'harvest') { p.state = 'harvesting'; p.timer = 90 + rnd() * 60; }
+    else if (s === 'fish') { // wypływa łodzią
+      if (c.boat && c.boat.who === p) { c.boat = { who: p, phase: 'sail', x: c.shore.water * T, t: 0, dur: 900 + rnd() * 900, dir: c.shore.dir }; p.hidden = true; p.state = 'fishing'; }
+      else p.state = 'idle';
+    }
     else p.state = 'idle';
   }
 
@@ -291,10 +352,20 @@
       D.idx++; c.digBusy = null; p.job = null; p.state = 'idle';
     }
     if (p.state === 'building') {
-      const hut = c.buildJob && c.buildJob.hut;
-      if (hut) { hut.progress = Math.min(1, hut.progress + dt / HUT_BUILD_S); if (hut.progress >= 1) { c.buildJob = null; p.state = 'idle'; } } else p.state = 'idle';
+      const bj = c.buildJob, hut = bj && bj.hut;
+      if (bj && bj.totem) { c.totem.progress = Math.min(1, c.totem.progress + dt / HUT_BUILD_S); if (c.totem.progress >= 1) { c.buildJob = null; p.state = 'idle'; } }
+      else if (hut && bj.rebuild) { hut.rebuild = Math.min(1, (hut.rebuild || 0) + dt / HUT_BUILD_S); if (hut.rebuild >= 1) { hut.stone = true; delete hut.rebuild; c.buildJob = null; p.state = 'idle'; } }
+      else if (hut) { hut.progress = Math.min(1, hut.progress + dt / HUT_BUILD_S); if (hut.progress >= 1) { if (dev.stone) hut.stone = true; c.buildJob = null; p.state = 'idle'; } }
+      else p.state = 'idle';
     }
     if (p.state === 'visiting' && p.timer <= 0) { p.state = 'wander'; p.timer = 0; home(); }
+    if (p.state === 'sowing' && p.timer <= 0) { const fl = p.job; if (fl) { fl.planted = nowS(); fl.worker = null; if (c.stock.food > 0) c.stock.food--; } p.job = null; p.state = 'idle'; }
+    if (p.state === 'harvesting' && p.timer <= 0) { const fl = p.job; if (fl) { fl.planted = 0; fl.worker = null; c.stock.food += 5; } p.job = null; p.carry = 'food'; p.state = 'carry'; home(); }
+    if (p.state === 'fishing') {
+      const b = c.boat;
+      if (!b || b.who !== p) { p.hidden = false; p.state = 'idle'; }
+      else { b.t += dt; if (b.t >= b.dur) { c.boat = null; p.hidden = false; p.x = c.shore.land * T + 2; p.y = groundY(c.shore.land); c.stock.food += 3; p.carry = 'food'; p.state = 'carry'; home(); } }
+    }
   }
 
   function move(p, dt) {
@@ -317,11 +388,15 @@
   }
 
   // ---------- śmierć i groby ----------
+  let firstDeath = false;
   function bury(p) {
     const c = campOf(p);
     people.splice(people.indexOf(p), 1);
     if (c.digBusy === p) c.digBusy = null;
     if (c.buildJob && c.buildJob.who === p) c.buildJob.who = null;
+    for (const fl of c.fields) if (fl.worker === p) fl.worker = null;
+    if (c.boat && c.boat.who === p) c.boat = null;
+    if (!firstDeath) { firstDeath = true; moment('Zmarł pierwszy z mieszkańców. Pochowano go obok osady, a na grobie położono kamień.', c.col - 10); }
     for (let k = 0; k < GRAVE_OFFSETS.length * 3; k++) {
       const off = GRAVE_OFFSETS[(c.graves + k) % GRAVE_OFFSETS.length] - 12 * Math.floor((c.graves + k) / GRAVE_OFFSETS.length);
       const col = wrapC(c.col + off), y = surf[col] - 1;
@@ -373,7 +448,9 @@
         if (!['home', 'rest'].includes(p.state)) {
           if (c.digBusy === p) c.digBusy = null;
           if (c.buildJob && c.buildJob.who === p) c.buildJob.who = null;
-          p.state = 'home'; p.carry = null; routeTo(p, c.col * T + 2 + Math.round(Math.cos(p.sitAng) * 14), 0, false);
+          for (const fl of c.fields) if (fl.worker === p) fl.worker = null;
+          if (p.state === 'fishing') { if (c.boat && c.boat.who === p) c.boat.dur = Math.min(c.boat.dur, c.boat.t + 60); } // rybak wraca przed nocą
+          else { p.state = 'home'; p.carry = null; routeTo(p, c.col * T + 2 + Math.round(Math.cos(p.sitAng) * 14), 0, false); }
         }
       } else if (p.state === 'rest' || p.state === 'home') p.state = 'idle';
       if (!move(p, dt)) {
@@ -405,6 +482,10 @@
         for (let k = 0; k < 40; k++) { const col = rint(0, TW - 1), b = biomeOf[col]; if ((b === B.LAS || (b === B.LAKA && rnd() < 0.3) || b === B.GORY) && okTree(col)) { plantTree(col); break; } }
       }
     }
+    if (worldBorn == null) worldBorn = now;
+    for (const d of DEVS) if (!dev[d.id] && now - worldBorn >= d.day * 86400 && (people.length >= d.min || now - worldBorn >= d.day * 2 * 86400)) {
+      dev[d.id] = now; moment(d.text, d.id === 'totem' ? camps[0].col : d.id === 'boats' ? (camps.find((c) => c.shore) || camps[0]).shore?.water : camps[0].col + 40);
+    }
     for (const c of camps) {
       const list = residents(c);
       if (c.settled && list.length < beds(c) && c.stock.food >= 10 && now - c.lastBirth > BIRTH_EVERY_S && list.some((p) => !p.child && !isElder(p))) {
@@ -414,7 +495,7 @@
       if (c.settled && (night || evening)) { c.fireAcc += dt; if (c.fireAcc >= FIRE_WOOD_S) { c.fireAcc = 0; if (c.stock.wood > 0) c.stock.wood--; } }
       c.fireLit = c.settled && !c.abandoned && (c.stock.wood > 0 || !(night || evening));
       // opuszczona osada: chaty niszczeją w ruiny
-      if (!list.length && c.settled) { c.empty += dt; if (c.empty > 86400 && !c.abandoned) { c.abandoned = true; for (const u of c.huts) u.ruin = true; } } else c.empty = 0;
+      if (!list.length && c.settled) { c.empty += dt; if (c.empty > 86400 && !c.abandoned) { c.abandoned = true; for (const u of c.huts) u.ruin = true; moment('Ostatni mieszkańcy odeszli. Opuszczona osada powoli zamienia się w ruiny.', c.col); } } else c.empty = 0;
       foundNewCamp(c, list);
     }
   }
@@ -428,9 +509,9 @@
       v: 2, seed: SEED, savedAt: simNow,
       tile: b64.enc(tile), wall: b64.enc(wall), traffic: Array.from(traffic, (v) => Math.round(v)),
       trees: trees.map((t) => ({ col: t.col, base: t.base, h: t.h, r: t.r, hp: t.hp, top: t.top, pine: t.pine, felled: !!t.felled, regrowAt: t.regrowAt || 0 })),
-      bushes,
-      camps: camps.map((c) => ({ ...c, buildJob: c.buildJob ? { col: c.buildJob.col } : null, digBusy: null })),
-      people: people.map((p) => ({ x: p.x, skin: p.skin, cloth: p.cloth, hair: p.hair, child: p.child, ate: p.ate, sitAng: p.sitAng, speed: p.speed, home: p.home, born: p.born, life: p.life, migrating: p.state === 'migrate' })),
+      bushes, dev, worldBorn, moments, firstDeath,
+      camps: camps.map((c) => ({ ...c, buildJob: c.buildJob ? { col: c.buildJob.col, rebuild: !!c.buildJob.rebuild, totem: !!c.buildJob.totem } : null, digBusy: null, boat: null, fields: c.fields.map((fl) => ({ col: fl.col, planted: fl.planted })) })),
+      people: people.map((p) => ({ hidden: false, x: p.x, skin: p.skin, cloth: p.cloth, hair: p.hair, child: p.child, ate: p.ate, sitAng: p.sitAng, speed: p.speed, home: p.home, born: p.born, life: p.life, migrating: p.state === 'migrate' })),
     };
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(data)); } catch (e) { console.error('zapis', e); }
   }
@@ -451,7 +532,10 @@
     } else {
       for (const q of d.camps) {
         const c = { ...q, lastBirth: q.lastBirth - off, founded: q.founded - off, lastFound: q.lastFound - off, digBusy: null };
-        c.buildJob = q.buildJob ? { col: q.buildJob.col, hut: c.huts.find((u) => u.col === q.buildJob.col) } : null;
+        c.buildJob = q.buildJob ? { col: q.buildJob.col, hut: c.huts.find((u) => u.col === q.buildJob.col), rebuild: q.buildJob.rebuild, totem: q.buildJob.totem } : null;
+        c.fields = (q.fields || []).map((fl) => ({ col: fl.col, planted: fl.planted ? fl.planted - off : 0, worker: null }));
+        if (c.shore === undefined) c.shore = findShore(c.col);
+        c.totem = q.totem || null; c.boat = null;
         camps.push(c);
       }
       for (const q of d.people) {
@@ -461,6 +545,9 @@
         if (q.migrating) p.state = 'idle';
       }
     }
+    Object.assign(dev, d.dev || {}); for (const k in dev) dev[k] -= off;
+    worldBorn = d.worldBorn != null ? d.worldBorn - off : (camps[0] ? camps[0].founded : null);
+    moments.push(...(d.moments || [])); firstDeath = !!d.firstDeath;
     return d.savedAt - off * 1000;
   }
 
@@ -606,6 +693,17 @@
   function drawHut(u, camX, camY, night) {
     const x0 = sxOf(u.col * T - 6, camX), y0 = groundY(u.col) - camY;
     if (x0 < -20 || x0 > VW + 20) return;
+    if (u.stone && !u.ruin) { // kamienny dom z czerwonym dachem i kominem
+      for (let y = 0; y < 8; y++) for (let x = 0; x < 16; x++) { const hv = hash(u.col * 31 + x, y); ctx.fillStyle = (x + (y % 2) * 2) % 4 === 0 ? '#6e6e74' : hv < 0.5 ? '#9a9aa2' : '#8a8a92'; ctx.fillRect(x0 + x, y0 - 1 - y, 1, 1); }
+      ctx.fillStyle = '#3a2618'; ctx.fillRect(x0 + 6, y0 - 6, 4, 5);
+      ctx.fillStyle = night ? '#ffd47a' : '#2a2a38'; ctx.fillRect(x0 + 12, y0 - 6, 2, 2); ctx.fillRect(x0 + 2, y0 - 6, 2, 2);
+      for (let k = 0; k < 6; k++) { const w = 20 - k * 3; ctx.fillStyle = k % 2 ? '#a0402c' : '#b84a32'; ctx.fillRect(x0 + 8 - w / 2, y0 - 9 - k, w, 1); }
+      ctx.fillStyle = '#7a7a80'; ctx.fillRect(x0 + 12, y0 - 15, 2, 4);
+      return;
+    }
+    if (u.rebuild != null) { // przebudowa: rusztowanie
+      ctx.fillStyle = '#9a9aa2'; ctx.fillRect(x0, y0 - 1 - Math.round(7 * u.rebuild), 16, Math.round(7 * u.rebuild));
+    }
     if (u.ruin) { // opuszczona chata: resztki ścian i belek
       for (let y = 0; y < 4; y++) { ctx.fillStyle = y % 2 ? '#5a4a3a' : '#6a5440'; ctx.fillRect(x0 + (y % 2), y0 - 1 - y, 16 - y * 3 - (y % 2), 1); }
       ctx.fillStyle = '#4a3a2a'; ctx.fillRect(x0 + 2, y0 - 7, 1, 6); ctx.fillRect(x0 + 13, y0 - 5, 1, 4);
@@ -622,6 +720,35 @@
     }
     if (u.progress < 1) { ctx.fillStyle = '#6a4a2a'; ctx.fillRect(x0 - 1, y0 - 14, 1, 14); ctx.fillRect(x0 + 16, y0 - 14, 1, 14); }
   }
+  function drawTotem(c, camX, camY) {
+    if (!c.totem) return;
+    const x = sxOf(c.totem.col * T, camX), y = groundY(c.totem.col) - camY, h = Math.round(16 * c.totem.progress);
+    if (x < -10 || x > VW + 10) return;
+    const cols = ['#8a5a32', '#c84a3a', '#e0b040', '#4a7ab0', '#2a2a2a'];
+    for (let k = 0; k < h; k++) { ctx.fillStyle = cols[Math.floor(k / 3) % cols.length]; ctx.fillRect(x, y - 1 - k, 3, 1); if (k % 3 === 1) { ctx.fillStyle = '#1a1a1a'; ctx.fillRect(x + 1, y - 1 - k, 1, 1); } }
+    if (h >= 14) { ctx.fillStyle = '#c84a3a'; ctx.fillRect(x - 2, y - 13, 7, 1); ctx.fillStyle = '#e0b040'; ctx.fillRect(x - 1, y - 17, 5, 1); }
+  }
+  function drawFields(c, camX, camY, t) {
+    for (const fl of c.fields) {
+      const x = sxOf(fl.col * T - 3, camX), y = groundY(fl.col) - camY;
+      if (x < -12 || x > VW + 12) continue;
+      ctx.fillStyle = '#6a4a2c'; ctx.fillRect(x, y - 1, 9, 1);              // zaorana ziemia
+      if (!fl.planted) continue;
+      const k = Math.min(1, (nowS() - fl.planted) / CROP_GROW_S), hgt = 1 + Math.round(k * 3);
+      ctx.fillStyle = k < 0.7 ? '#5aa040' : k < 1 ? '#a8b040' : '#e0c050';
+      for (let i = 0; i < 9; i += 2) { const sw = Math.sin(t * 1.5 + i + fl.col) > 0.6 ? 1 : 0; ctx.fillRect(x + i + (hgt > 2 ? sw : 0), y - 1 - hgt, 1, hgt); }
+    }
+  }
+  function drawBoat(c, camX, camY, t) {
+    const b = c.boat; if (!b || b.phase !== 'sail') return;
+    // łódź odpływa od brzegu, chwilę stoi i wraca
+    const out = Math.min(1, b.t / 200, (b.dur - b.t) / 200), bx = b.x + b.dir * out * 120;
+    const x = Math.round(sxOf(bx, camX)), y = c.shore.wy * T - camY + Math.round(Math.sin(t * 2) * 0.6);
+    if (x < -20 || x > VW + 20) return;
+    ctx.fillStyle = '#6a4424'; ctx.fillRect(x - 5, y - 1, 11, 2); ctx.fillRect(x - 6, y - 2, 1, 1); ctx.fillRect(x + 6, y - 2, 1, 1);
+    const p = b.who; ctx.fillStyle = p.cloth; ctx.fillRect(x - 1, y - 5, 3, 3); ctx.fillStyle = p.skin; ctx.fillRect(x - 1, y - 7, 3, 2);
+    ctx.fillStyle = '#8a6a4a'; ctx.fillRect(x + 2, y - 9, 1, 8); ctx.fillStyle = 'rgba(220,220,220,0.6)'; ctx.fillRect(x + 3, y - 9 + (Math.floor(t) % 2), 1, 1);
+  }
   function drawFire(c, camX, camY, t, night) {
     const x = sxOf(c.col * T + 2, camX), y = groundY(c.col) - camY;
     if (x < -20 || x > VW + 20) return;
@@ -630,6 +757,7 @@
     for (let i = 0; i < 5; i++) for (let k = 0; k < fl[i] + hg - 3; k++) { ctx.fillStyle = k < 1 ? '#fff0a0' : k < 3 ? '#ffb040' : '#e05a20'; ctx.fillRect(x - 2 + i, y - 3 - k, 1, 1); }
   }
   function drawPerson(p, camX, camY, t) {
+    if (p.hidden) return;
     const x = Math.round(sxOf(p.x, camX)), y = Math.round(p.y - camY);
     if (x < -10 || x > VW + 10) return;
     const H = p.child ? 5 : 7, walking = p.route.length > 0, f = Math.floor(p.frame) % 2;
@@ -755,7 +883,11 @@
     const away = Math.min(3 * 86400, Math.max(0, (Date.now() - savedAt) / 1000));
     simNow = Date.now() - away * 1000;
     const t0 = performance.now();
+    catchingUp = true;
     for (let k = 0; k < away; k += 2) { simNow += 2000; H0 = campHour(); simulate(2); }
+    catchingUp = false;
+    const missed = moments.filter((m) => m.t > savedAt);
+    if (missed.length) momentQueue.push({ ...missed[missed.length - 1], recap: missed.length });
     simNow = Date.now();
     console.log('nadrobiono', Math.round(away / 60), 'min w', Math.round(performance.now() - t0), 'ms');
   }
@@ -791,6 +923,20 @@
     const d = dWrap(camX, wrapX(want));
     camX = wrapX(camX + d * Math.min(1, dt * 0.15));
   }
+  // podpis wielkiej chwili: pojawia się na ~25 s, kamera tapety płynie w to miejsce
+  let shown = null, shownUntil = 0;
+  const momEl = document.getElementById('moment');
+  function updateMoment(nowMs) {
+    if (shown && nowMs > shownUntil) { momEl.classList.remove('on'); shown = null; }
+    if (!shown && momentQueue.length && nowMs > shownUntil + 4000) {
+      shown = momentQueue.shift(); shownUntil = nowMs + 25000;
+      const d = new Date(shown.t);
+      momEl.querySelector('.when').textContent = (shown.recap > 1 ? `Gdy cię nie było (${shown.recap} wydarzeń) · ` : '') + `Dzień ${Math.max(1, Math.floor((shown.t / 1000 - (worldBorn || shown.t / 1000)) / 86400) + 1)} · ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+      momEl.querySelector('.text').textContent = shown.text;
+      momEl.classList.add('on');
+      if (shown.col != null && (IS_WALL || MODE === 'okno')) { autoTarget = null; autoCamp = { col: shown.col }; autoUntil = performance.now() / 1000 + 60; if (MODE === 'okno') camTarget = wrapX(shown.col * T - VW / 2); }
+    }
+  }
   function frame(now) {
     requestAnimationFrame(frame);
     if (renderPaused) { return; }
@@ -804,6 +950,7 @@
       if (planetTimer <= 0) { lightTimer -= 1; if (lightTimer <= 0) { computeLight(); lightTimer = 4; } drawPlanet(camp.col * T - VW / 2); planetTimer = 0.25; }
       return;
     }
+    updateMoment(performance.now());
     if (IS_WALL) autoCamera(dt);
     if (keys.has('ArrowLeft')) { camX = wrapX(camX - 120 * Math.min(0.1, dt)); camTarget = null; }
     if (keys.has('ArrowRight')) { camX = wrapX(camX + 120 * Math.min(0.1, dt)); camTarget = null; }
@@ -815,7 +962,7 @@
     blitWrapped(tileCv, WPX, 1, camX, camY);
     drawWater(camX, camY, t);
     const campNight = H0 >= 19.5 || H0 < 6;
-    for (const c of camps) { for (const u of c.huts) drawHut(u, camX, camY, campNight); if (c.fireLit) drawFire(c, camX, camY, t, campNight); }
+    for (const c of camps) { drawFields(c, camX, camY, t); for (const u of c.huts) drawHut(u, camX, camY, campNight); drawTotem(c, camX, camY); if (c.fireLit) drawFire(c, camX, camY, t, campNight); drawBoat(c, camX, camY, t); }
     for (const p of people) drawPerson(p, camX, camY, t);
     lightTimer -= dt;
     if (lightTimer <= 0) { computeLight(); lightTimer = 0.5; }
@@ -843,9 +990,9 @@
     if (showPlanet && planetTimer <= 0) { drawPlanet(camX); planetTimer = 0.25; }
     const hh = Math.floor(H0), mm = Math.floor((H0 - hh) * 60);
     if (IS_WALL) { const el = document.getElementById('cap'); const nc = camps.filter((c) => c.settled && !c.abandoned).length; el.textContent = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} · mieszkańców: ${people.length}${nc > 1 ? ' · osad: ' + nc : ''}`; return; }
-    document.getElementById('hud').innerHTML = `Terrarium <span>(makieta)</span> · w obozie ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} · mieszkańców: <span>${people.length}</span> (starszych: ${people.filter(isElder).length}, dzieci: ${people.filter((p) => p.child).length}) · osad: <span>${camps.filter((c) => c.settled && !c.abandoned).length}</span> · chat: <span>${camps.reduce((n, c) => n + c.huts.filter((u) => u.progress >= 1 && !u.ruin).length, 0)}</span> · grobów: <span>${camps.reduce((n, c) => n + c.graves, 0)}</span><br><small>← → lub przeciąganie: przesuwanie · Spacja: obóz · P: planetka</small>`;
+    document.getElementById('hud').innerHTML = `Terrarium <span>(makieta)</span> · w obozie ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} · mieszkańców: <span>${people.length}</span> (starszych: ${people.filter(isElder).length}, dzieci: ${people.filter((p) => p.child).length}) · osad: <span>${camps.filter((c) => c.settled && !c.abandoned).length}</span> · chat: <span>${camps.reduce((n, c) => n + c.huts.filter((u) => u.progress >= 1 && !u.ruin).length, 0)}</span> · grobów: <span>${camps.reduce((n, c) => n + c.graves, 0)}</span> · dzień <span>${Math.floor((nowS() - (worldBorn || nowS())) / 86400) + 1}</span><br><small>← → lub przeciąganie: przesuwanie · Spacja: obóz · P: planetka</small>`;
   }
   document.querySelectorAll('#wbtn button').forEach((b) => b.addEventListener('click', () => window.terra && window.terra.widgetAction(b.dataset.a)));
   requestAnimationFrame(frame);
-  window.__ter = { save: saveWorld, people, camps, setCam: (c) => { camX = wrapX(c * T - VW / 2); } };
+  window.__ter = { save: saveWorld, people, camps, dev, moments, moment, setCam: (c) => { camX = wrapX(c * T - VW / 2); } };
 })();
