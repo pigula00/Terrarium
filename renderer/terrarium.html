@@ -10,12 +10,24 @@
     #hud { position: fixed; left: 14px; top: 10px; font: 600 13px/1.5 Consolas, 'Cascadia Mono', monospace; color: #f3ead2; text-shadow: 0 2px 0 #000, 0 0 6px #000; pointer-events: none; }
     #hud span { color: #ffd27a; }
     #hud small { font-weight: 400; opacity: 0.75; }
+    #cap, #wbtn { display: none; }
+    body.tryb-tapeta #hud, body.tryb-tapeta #planet { display: none; }
+    body.tryb-tapeta #cap { display: block; position: fixed; right: 26px; bottom: 64px; font: 600 14px Consolas, monospace; color: rgba(243,234,210,0.75); text-shadow: 0 2px 0 #000; pointer-events: none; }
+    body.tryb-widzet { background: transparent; }
+    body.tryb-widzet #c, body.tryb-widzet #hud { display: none; }
+    body.tryb-widzet #planet { inset: 0; right: auto; bottom: auto; width: 100vw; height: 100vh; filter: none; }
+    body.na-wierzchu { -webkit-app-region: drag; }
+    body.na-wierzchu #wbtn { display: flex; gap: 4px; position: fixed; left: 50%; top: 6%; transform: translateX(-50%); opacity: 0; transition: opacity .2s; -webkit-app-region: no-drag; }
+    body.na-wierzchu:hover #wbtn { opacity: 1; }
+    #wbtn button { width: 26px; height: 26px; border-radius: 50%; border: 1px solid rgba(255,255,255,.2); background: rgba(10,12,20,.75); color: #f3ead2; cursor: pointer; padding: 0; font-size: 12px; }
   </style>
 </head>
 <body>
   <canvas id="c"></canvas>
   <canvas id="planet"></canvas>
   <div id="hud"></div>
+  <div id="cap"></div>
+  <div id="wbtn"><button data-a="full" title="Tapeta na cały ekran">⤢</button><button data-a="window" title="Okno">▭</button><button data-a="hide" title="Ukryj">✕</button></div>
   <script src="terrarium.js"></script>
 </body>
 </html>

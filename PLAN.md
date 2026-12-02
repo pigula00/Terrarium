@@ -26,10 +26,11 @@ Zasady:
 - [x] 2. Życie obozu: zbieranie, rąbanie, kopanie, chaty, ścieżki, narodziny (trwałe, z zapisem)
   - praca tylko gdy czegoś brakuje (jedzenie, opał, drewno na chatę), resztę czasu odpoczynek
   - zapis co 30 s w `%APPDATA%\terrarium`, nadrabianie do 3 dób nieobecności
-- [ ] 3. Tapeta i widżet w aplikacji (moduły `main/wallpaper.js`, `main/win32.js` już są)
+- [x] 3. Tapeta i widżet w aplikacji: ikona w zasobniku, tapeta pod ikonami, widżet na pulpicie / na wierzchu, okno; wstrzymanie rysowania, gdy pulpit jest zasłonięty
 - [ ] 4. Upływ pokoleń: dzieci, starość, groby, nowe osady, spotkania plemion
 - [ ] 5. Rzadkie wielkie chwile z podpisem i powolny rozwój (narzędzia, uprawy, wioska)
 
 ## Jak wznowić pracę
 Przeczytaj ten plik, `git log` pokazuje ostatni działający punkt kontrolny.
-Uruchomienie: `npm start` (okno makiety).
+Uruchomienie: skrót `Terrarium.lnk` albo `npm start` (tapeta), `npm run okno` (okno).
+Testy: `electron . --test --styl=widzet --zrzut=plik.png --po=7` (osobny folder danych).

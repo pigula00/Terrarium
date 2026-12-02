@@ -17,7 +17,12 @@
   const FORCE_HOUR = Q.has('godzina') ? Number(Q.get('godzina')) : null;
   const SPEED = Number(Q.get('szybko') || 1);
   const SEED = Number(Q.get('ziarno') || 20261202);
-  let showPlanet = Q.get('planetka') !== '0';
+  const MODE = Q.get('tryb') || 'okno';                 // tapeta | widzet | widzet-wierzch | okno
+  const IS_WALL = MODE === 'tapeta', IS_WIDGET = MODE.startsWith('widzet');
+  let showPlanet = MODE === 'okno' && Q.get('planetka') !== '0';
+  document.body.classList.add('tryb-' + (IS_WIDGET ? 'widzet' : MODE));
+  if (MODE === 'widzet-wierzch') document.body.classList.add('na-wierzchu');
+  if (IS_WIDGET) document.documentElement.style.background = 'transparent';
 
   const cv = document.getElementById('c');
   const ctx = cv.getContext('2d');
@@ -342,7 +347,7 @@
 
   // ---------- grafika kafelków (cały świat w jednym buforze) ----------
   const tileCv = document.createElement('canvas'); tileCv.width = WPX; tileCv.height = HPX;
-  const tctx = tileCv.getContext('2d');
+  const tctx = tileCv.getContext('2d', { willReadFrequently: true });
   const PAL = {
     [DIRT]: [[122, 82, 52], [104, 68, 42], [138, 94, 60]], [GRASS]: [[86, 160, 58], [70, 140, 48], [104, 178, 66]],
     [STONE]: [[110, 110, 118], [92, 92, 102], [128, 128, 136]], [SAND]: [[214, 192, 132], [198, 176, 118], [228, 206, 148]],
@@ -556,39 +561,44 @@
 
   // ---------- planetka (cały pierścień zwinięty w koło) ----------
   const pcv = document.getElementById('planet'), pctx = pcv.getContext('2d');
-  const PS = 220; pcv.width = PS; pcv.height = PS;
+  const PS = IS_WIDGET ? 200 : 220; pcv.width = PS; pcv.height = PS;
   const pImg = pctx.createImageData(PS, PS);
   let planetDirty = true, tileData = null, planetTimer = 0;
-  const ROW_TOP = 14;                        // od którego wiersza zaczyna się koło (wyżej tylko niebo)
+  let minSurf = TH; for (let c = 0; c < TW; c++) minSurf = Math.min(minSurf, surf[c]);
+  const ROW_TOP = Math.max(0, minSurf - 3);   // koło zaczyna się tuż nad najwyższą górą
   function drawPlanet(camX) {
-    if (!tileData || planetDirty) { tileData = tctx.getImageData(0, 0, WPX, HPX).data; planetDirty = false; }
-    const d = pImg.data, R = PS / 2 - 6, Rin = R * 0.2, cx = PS / 2, cy = PS / 2;
+    if (!tileData || planetDirty) { tileData = tctx.getImageData(0, 0, WPX, HPX).data /* odczyt do planetki */; planetDirty = false; }
+    const d = pImg.data, R = PS / 2 - (IS_WIDGET ? 9 : 6), Rin = R * 0.2, cx = PS / 2, cy = PS / 2;
     const camCenter = camX + VW / 2;
     for (let py = 0; py < PS; py++) for (let px = 0; px < PS; px++) {
       const dx = px - cx + 0.5, dy = py - cy + 0.5, r = Math.hypot(dx, dy), o = (py * PS + px) * 4;
-      if (r > R + 4) { d[o + 3] = 0; continue; }
+      if (r > R + (IS_WIDGET ? 8 : 4)) { d[o + 3] = 0; continue; }
       const ang = Math.atan2(dx, -dy);                      // 0 = góra, zgodnie z ruchem wskazówek
       const wx = wrapX(camCenter + ang / (2 * Math.PI) * WPX);
       const col = Math.floor(wx / T), h = hourAtX(wx), sun = sunAt(h);
       if (r > R) { // poświata atmosfery
-        const k = 1 - (r - R) / 4; const c = mixc([30, 40, 90], [120, 180, 255], sun);
+        const k = 1 - (r - R) / (IS_WIDGET ? 8 : 4); const c = mixc([30, 40, 90], [120, 180, 255], sun);
         d[o] = c[0]; d[o + 1] = c[1]; d[o + 2] = c[2]; d[o + 3] = Math.round(140 * k * (0.3 + 0.7 * sun)); continue;
       }
       let cr, cg, cb;
       if (r < Rin) { const k = r / Rin; cr = 200 + 55 * (1 - k); cg = 90 + 60 * (1 - k); cb = 30; }
       else {
-        const row = Math.floor(ROW_TOP + Math.pow((R - r) / (R - Rin), 1.7) * (TH - 1 - ROW_TOP)), ti = row * TW + col;
+        const row = Math.floor(ROW_TOP + Math.pow((R - r) / (R - Rin), 0.75) * (TH - 1 - ROW_TOP)), ti = row * TW + col;
         const so = (row * T + 2) * WPX * 4 + (col * T + 2) * 4;
         if (tile[ti] === WATER) { cr = 40; cg = 100; cb = 170; }
         else if (tileData[so + 3] > 0) { cr = tileData[so]; cg = tileData[so + 1]; cb = tileData[so + 2]; }
         else if (wall[ti]) { cr = 40; cg = 28; cb = 20; }
-        else { const [top, bot] = skyColors(h); const c = mixc(top, bot, 0.6); cr = c[0]; cg = c[1]; cb = c[2]; }
+        else { // powietrze nad lądem: cienka, półprzezroczysta atmosfera
+          const [top, bot] = skyColors(h); const c = mixc(top, bot, 0.6);
+          d[o] = c[0]; d[o + 1] = c[1]; d[o + 2] = c[2]; d[o + 3] = Math.round(255 * (0.18 + 0.32 * sun)); continue;
+        }
         const l = Math.max(light[ti], 0.06);
         cr *= l; cg *= l; cb *= l;
       }
       d[o] = cr; d[o + 1] = cg; d[o + 2] = cb; d[o + 3] = 255;
     }
     pctx.putImageData(pImg, 0, 0);
+    if (IS_WIDGET) return;
     // znacznik: co pokazuje tapeta (wycinek u góry)
     const half = (VW / WPX) * Math.PI;
     pctx.strokeStyle = 'rgba(255,207,138,0.9)'; pctx.lineWidth = 2;
@@ -604,7 +614,7 @@
   cv.addEventListener('mousedown', (e) => { drag = e.clientX; });
   addEventListener('mouseup', () => { drag = null; });
   addEventListener('mousemove', (e) => { if (drag != null) { camX = wrapX(camX - (e.clientX - drag) / SCALE); drag = e.clientX; camTarget = null; } });
-  if (!showPlanet) pcv.style.display = 'none';
+  if (!showPlanet && !IS_WIDGET) pcv.style.display = 'none';
 
   // ---------- pętla ----------
   const savedAt = loadWorld();
@@ -620,19 +630,49 @@
   paintAll(); computeLight();
   setInterval(saveWorld, 30000);
   addEventListener('beforeunload', saveWorld);
-  let last = performance.now(), lightTimer = 0;
-  function frame(now) {
-    requestAnimationFrame(frame);
-    const dt = Math.min(0.1, (now - last) / 1000) * SPEED; last = now;
-    const t = now / 1000;
+  let last = performance.now(), lightTimer = 0, renderPaused = false, lastDraw = 0;
+  const FPS = IS_WALL ? 30 : IS_WIDGET ? 12 : 60;
+  if (window.terra) window.terra.onRender((m) => { renderPaused = m.paused; });
+  // liczenie świata (także gdy nic nie jest rysowane)
+  function step(now) {
+    const dt = Math.min(IS_WALL || IS_WIDGET ? 1 : 0.1, (now - last) / 1000) * SPEED; last = now;
     simNow += dt * 1000;
     if (!TEST && Math.abs(simNow - Date.now()) > 5000) simNow = Date.now(); // np. po uśpieniu komputera
     H0 = campHour();
     simulate(dt);
+    return dt;
+  }
+  setInterval(() => { if (renderPaused || performance.now() - lastDraw > 800) step(performance.now()); }, 250);
+  // kamera tapety: zwykle nad obozem, czasem powoli płynie do kogoś, kto pracuje dalej
+  let autoTarget = null, autoUntil = 0;
+  function autoCamera(dt) {
+    const now = performance.now() / 1000;
+    if (now > autoUntil) {
+      const busy = people.filter((p) => ['chopping', 'picking', 'digging', 'building'].includes(p.state) && Math.abs(dWrap(camp.col * T, p.x)) > VW * 0.3);
+      autoTarget = busy.length && Math.random() < 0.5 ? busy[Math.floor(Math.random() * busy.length)] : null;
+      autoUntil = now + (autoTarget ? 90 : 180);
+    }
+    const want = (autoTarget ? autoTarget.x : camp.col * T) - VW * (autoTarget ? 0.5 : 0.55);
+    const d = dWrap(camX, wrapX(want));
+    camX = wrapX(camX + d * Math.min(1, dt * 0.15));
+  }
+  function frame(now) {
+    requestAnimationFrame(frame);
+    if (renderPaused) { return; }
+    if (now - lastDraw < 1000 / FPS - 2) return;
+    lastDraw = now;
+    const dt = step(now) / SPEED;
+    const t = now / 1000;
     paintDirty();
-    if (keys.has('ArrowLeft')) { camX = wrapX(camX - 120 * Math.min(0.1, dt / SPEED)); camTarget = null; }
-    if (keys.has('ArrowRight')) { camX = wrapX(camX + 120 * Math.min(0.1, dt / SPEED)); camTarget = null; }
-    if (camTarget != null) { const d = dWrap(camX, camTarget); camX = wrapX(camX + d * Math.min(1, dt / SPEED * 3)); if (Math.abs(d) < 1) camTarget = null; }
+    if (IS_WIDGET) {
+      planetTimer -= dt;
+      if (planetTimer <= 0) { lightTimer -= 1; if (lightTimer <= 0) { computeLight(); lightTimer = 4; } drawPlanet(camp.col * T - VW / 2); planetTimer = 0.25; }
+      return;
+    }
+    if (IS_WALL) autoCamera(dt);
+    if (keys.has('ArrowLeft')) { camX = wrapX(camX - 120 * Math.min(0.1, dt)); camTarget = null; }
+    if (keys.has('ArrowRight')) { camX = wrapX(camX + 120 * Math.min(0.1, dt)); camTarget = null; }
+    if (camTarget != null) { const d = dWrap(camX, camTarget); camX = wrapX(camX + d * Math.min(1, dt * 3)); if (Math.abs(d) < 1) camTarget = null; }
     const centerCol = wrapC(Math.floor((camX + VW / 2) / T));
     const camY = clamp(Math.min(surf[centerCol], surf[camp.col]) * T - VH * 0.56, -VH * 0.4, HPX - VH);
 
@@ -643,7 +683,7 @@
     for (const u of huts) drawHut(u, camX, camY, campNight);
     if (fireLit) drawFire(camX, camY, t, campNight);
     for (const p of people) drawPerson(p, camX, camY, t);
-    lightTimer -= dt / SPEED;
+    lightTimer -= dt;
     if (lightTimer <= 0) { computeLight(); lightTimer = 0.5; }
     ctx.imageSmoothingEnabled = false;
     blitWrapped(lightCv, TW, T, camX, camY);
@@ -664,11 +704,13 @@
         ctx.globalCompositeOperation = 'source-over';
       }
     }
-    planetTimer -= dt / SPEED;
+    planetTimer -= dt;
     if (showPlanet && planetTimer <= 0) { drawPlanet(camX); planetTimer = 0.25; }
     const hh = Math.floor(H0), mm = Math.floor((H0 - hh) * 60);
+    if (IS_WALL) { const el = document.getElementById('cap'); el.textContent = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} · mieszkańców: ${people.length}`; return; }
     document.getElementById('hud').innerHTML = `Terrarium <span>(makieta)</span> · w obozie ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} · mieszkańców: <span>${people.length}</span> · chat: <span>${huts.filter((u) => u.progress >= 1).length}</span> · drewno: <span>${stock.wood}</span> · jedzenie: <span>${stock.food}</span><br><small>← → lub przeciąganie: przesuwanie · Spacja: obóz · P: planetka</small>`;
   }
+  document.querySelectorAll('#wbtn button').forEach((b) => b.addEventListener('click', () => window.terra && window.terra.widgetAction(b.dataset.a)));
   requestAnimationFrame(frame);
   window.__ter = { save: saveWorld, people, stock, huts, setCam: (c) => { camX = wrapX(c * T - VW / 2); } };
 })();
