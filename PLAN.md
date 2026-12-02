@@ -37,7 +37,7 @@ Zasady:
   - odkrycia: pola (3), kopalnia (5), kamienne domy (6), totem (9), młyny (10), łodzie (12), kuźnia (14), mosty (16), piętrowe domy (20), prąd (25)
   - budowle: wieża szybowa i kolejne poziomy kopalni z odnogami do rudy, kuźnia, wiatrak, koło wodne na górskim potoku (później tama z elektrownią wodną), most nad jeziorem, turbiny wiatrowe, linie elektryczne, latarnie
   - najwyżej 4 osady, cmentarz do 24 grobów, las odrasta w miejscu wyciętych drzew
-  - testy:  (wszystko zbudowane od razu),  (chwila roku), ,  (15 dni nadrabiania, wypisuje STAN z )
+  - testy: `--q=demo=1` (wszystko zbudowane od razu), `rok=0.85` (chwila roku), `pogoda=burza` lub `pogoda=deszcz`, `nieobecnosc=360` (15 dni nadrabiania; z `--log` wypisuje STAN)
 
 ## Jak wznowić pracę
 Przeczytaj ten plik, `git log` pokazuje ostatni działający punkt kontrolny.
