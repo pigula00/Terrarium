@@ -264,7 +264,7 @@
   const nowS = () => simNow / 1000;
   let H0 = campHour();
   // godzina w pierwszym obozie = zegar świata; dalej na wschód/zachód przesunięta
-  const hourAtX = (x) => ((H0 + dWrap(camp.col * T, x) / WPX * 24) % 24 + 24) % 24;
+  const hourAtX = () => H0;   // jeden świat, jedna pora dnia
   const sunCurve = (h) => sm(5.2, 7.2, h) * (1 - sm(18.3, 20.3, h));
 
   // ---------- pory roku: rok świata trwa 28 dni (po 7 dni na porę) ----------
@@ -316,18 +316,18 @@
   const cellEnv = (k) => sm(0, 1500, k.age) * (1 - sm(k.life - 1500, k.life, k.age));
   function cellAt(x) { // [natężenie 0–1, chmura]
     let best = 0, bc = null;
-    for (const k of weather.cells) { const v = k.str * cellEnv(k) * (1 - sm(k.w * 0.55, k.w, Math.abs(dWrap(k.x, x)))); if (v > best) { best = v; bc = k; } }
+    for (const k of weather.cells) { const v = k.str * cellEnv(k); if (v > best) { best = v; bc = k; } }   // pogoda wspólna dla całego świata
     return [best, bc];
   }
   const colAtX = (x) => wrapC(Math.floor(wrapX(x) / T));
-  const precipAt = (x) => { const v = cellAt(x)[0]; return biomeOf[colAtX(x)] === B.PUSTYNIA ? v * 0.15 : v; };
+  const precipAt = (x) => cellAt(x)[0];
   const snowsAt = (x) => season === 3 || (season === 0 && yearPos * 28 < 1.5) || surf[colAtX(x)] < 32;
   function weatherTick(dt, now) {
     const W = weather;
     if (now > W.nextWind) { W.windT = clamp(Math.pow(rnd(), 1.4) * (season >= 2 ? 1.1 : 0.85), 0.03, 1); if (rnd() < 0.25) W.dir = -W.dir; W.nextWind = now + 3600 * (2 + rnd() * 6); }
     W.wind += (W.windT - W.wind) * Math.min(1, dt / 1800);
     if (now > W.nextCell) {
-      if (W.cells.length < 4) {
+      if (W.cells.length < 1) {   // jedno zachmurzenie naraz, nad całym światem
         const storm = season === 1 ? rnd() < 0.5 : season === 0 ? rnd() < 0.15 : false;
         W.cells.push({ x: rnd() * WPX, w: rint(50, 130) * T, str: storm ? 0.85 + rnd() * 0.15 : 0.35 + rnd() * 0.45, storm, age: 0, life: 3600 * (2 + rnd() * 6) });
       }
@@ -1249,10 +1249,9 @@
     // ciemne chmury deszczowe i burzowe
     for (const k of weather.cells) {
       const env = cellEnv(k) * k.str; if (env < 0.05) continue;
-      for (let i = -k.w; i <= k.w; i += 14) {
-        const x = sxOf(k.x + i, camX); if (x < -40 || x > VW + 10) continue;
-        const e = 1 - sm(k.w * 0.5, k.w, Math.abs(i)); if (e <= 0) continue;
-        const dark = 1 - sunAt(hourAtX(camX + x)), y = 46 + hash(i + 999, 3) * 26 - camY, w = 22 + Math.round(hash(i + 999, 4) * 18);
+      for (let i = Math.floor((camX - 40) / 14) * 14; i <= camX + VW + 14; i += 14) {   // chmury nad całym niebem
+        const x = i - camX, e = 1;
+        const dark = 1 - sunAt(hourAtX(camX + x)), y = 46 + hash(wrapX(i) + 999, 3) * 26 - camY, w = 22 + Math.round(hash(wrapX(i) + 999, 4) * 18);
         ctx.fillStyle = rgb(mixc([150, 154, 164], [40, 44, 56], Math.min(1, dark * 0.7 + (k.storm ? 0.5 : 0.2))), 0.9 * env * e);
         ctx.fillRect(x | 0, y | 0, w, 6); ctx.fillRect((x + 4) | 0, (y - 4) | 0, w - 8, 4); ctx.fillRect((x + 9) | 0, (y - 7) | 0, Math.max(4, w - 20), 3);
       }
@@ -1316,9 +1315,9 @@
       } else if (leaf) { ctx.fillStyle = d.v > 1 ? '#d88a34' : '#b8542a'; ctx.fillRect(d.x | 0, d.y | 0, 1, 1); }
     }
     flash = Math.max(0, flash - dt);
-    const storm = W.cells.find((k) => k.storm && Math.abs(dWrap(camX + VW / 2, k.x)) < k.w + VW / 2);
-    if (storm && cellAt(storm.x)[0] > 0.6 && Math.random() < dt * 0.06) {
-      const x = sxOf(storm.x + (Math.random() - 0.5) * storm.w, camX);
+    const storm = W.cells.find((k) => k.storm);
+    if (storm && cellAt(0)[0] > 0.6 && Math.random() < dt * 0.06) {
+      const x = Math.random() * VW;
       if (x > 0 && x < VW) {
         flash = 0.35; bolt = [];
         let bx = x, by = 50 - camY; const gy = groundY(colAtX(camX + x)) - camY;
