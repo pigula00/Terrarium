@@ -43,11 +43,11 @@ Zasady:
   - czas świata biegnie 6× szybciej (doba = 4 godziny, rok = 16 dni); nadrabianie po zamknięciu i uśpieniu (do 12 dni świata)
   - każdy świat ma losowy układ krain (ziarno), sprawdzany pod kątem potoku, mostu i miejsc na budowle
   - start od dwojga ludzi; imiona i nazwiska, pary (bez rodzeństwa), dzieci, przybysze z daleka, zawody według potrzeb osady (z nakryciem głowy), cechy charakteru; ok. 150 osób po 40 dniach
-  - kronika w SQLite (): światy, wszyscy ludzie (rodzice, partner, zawód, przyczyna śmierci, dorobek), zdarzenia
+  - kronika w SQLite (`%APPDATA%\terrarium\kronika.db`): światy, wszyscy ludzie (rodzice, partner, zawód, przyczyna śmierci, dorobek), zdarzenia
   - kliknięcie w mieszkańca (także na tapecie): karta z podstawami, po rozwinięciu rodzina, zajęcia, dorobek
   - podziemia: węgiel, złoto, świecące kryształy, metro między osadami; kamera w górę i w dół (strzałki, kółko, przeciąganie)
   - niebo: balony i samolot; koniec cyklu po ok. 35–45 dniach (ok. tydzień): odlot rakietą, katastrofa (powódź lub wieczna zima) albo wygaśnięcie; potem nowy świat
-  - testy: , , , , , , , ; z  wypisuje DZIEN (krzywa ludności) i STAN
+  - testy: `koniec=odlot|katastrofa|wygasniecie`, `katastrofa=powodz|zima`, `dzienkonca=N`, `reset=sekundy`, `demo=rakieta&lot=60`, `karta=1`, `kameray=px`, `ziarno=N`; z `nieobecnosc` wypisuje DZIEN (krzywa ludności) i STAN
 
 ## Jak wznowić pracę
 Przeczytaj ten plik, `git log` pokazuje ostatni działający punkt kontrolny.

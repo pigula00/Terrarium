@@ -5,7 +5,7 @@ Mrowisko w szkle na pulpicie Windows. Mały świat w pixel arcie, oglądany z bo
 - **Świat-pierścień** (600 × 140 kafelków), za każdym razem z innym układem krain: łąki, lasy, góry, pustynia, morze, jezioro, jaskinie i złoża.
 - **Czas świata** biegnie 6× szybciej niż Twój zegar (doba trwa 4 godziny). Po zamknięciu aplikacji świat nadrabia zaległości.
 - **Ludzie z historią**: świat zaczyna dwoje ludzi. Rodzą się dzieci, przychodzą wędrowcy, powstają rodziny, każdy ma imię, zawód i charakter. Kliknij mieszkańca, żeby zobaczyć jego kartę.
-- **Kronika**: wszyscy, którzy kiedykolwiek żyli, trafiają do bazy SQLite ().
+- **Kronika**: wszyscy, którzy kiedykolwiek żyli, trafiają do bazy SQLite (`kronika.db`).
 - **Rozwój**: od ogniska przez pola, kopalnie, kamienne domy, młyny, kuźnię, mosty i prąd aż po metro, balony i samolot.
 - **Pory roku i pogoda**: wiatr, deszcz, śnieg, burze, lód na jeziorze.
 - **Koniec i początek**: po mniej więcej tygodniu cywilizacja odlatuje rakietą, ginie w katastrofie albo powoli wygasa, a w jej miejscu rodzi się nowy świat.
