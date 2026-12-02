@@ -16,7 +16,15 @@
   const Q = new URLSearchParams(location.search);
   const FORCE_HOUR = Q.has('godzina') ? Number(Q.get('godzina')) : null;
   const SPEED = Number(Q.get('szybko') || 1);
-  const SEED = Number(Q.get('ziarno') || 20261202);
+  // ziarno świata: w testach stałe (albo ?ziarno=), naprawdę losowe przy każdym nowym świecie
+  const IS_TESTRUN = Q.get('test') === '1';
+  const SEED = (() => {
+    if (Q.has('ziarno')) return Number(Q.get('ziarno'));
+    if (IS_TESTRUN && !Q.has('nieobecnosc')) return 20261202;
+    let s = Number(localStorage.getItem('terrarium-ziarno'));
+    if (!s) { s = IS_TESTRUN ? 20261202 : 1 + Math.floor(Math.random() * 2e9); localStorage.setItem('terrarium-ziarno', String(s)); }
+    return s;
+  })();
   const MODE = Q.get('tryb') || 'okno';                 // tapeta | widzet | widzet-wierzch | okno
   const IS_WALL = MODE === 'tapeta', IS_WIDGET = MODE.startsWith('widzet');
   let showPlanet = MODE === 'okno' && Q.get('planetka') !== '0';
@@ -66,9 +74,20 @@
 
   // ---------- krainy wzdłuż pierścienia ----------
   const B = { LAKA: 0, LAS: 1, GORY: 2, PUSTYNIA: 3, MORZE: 4 };
-  const BIOMES = [ // [od kolumny, kraina]
-    [0, B.LAKA], [60, B.LAS], [150, B.LAKA], [190, B.GORY], [265, B.LAS], [310, B.PUSTYNIA], [400, B.LAKA], [430, B.MORZE], [530, B.LAS],
-  ];
+  // układ krain losowany z ziarna: łąka z obozem na początku, las na końcu, w środku pomieszane krainy
+  // (łąka z jeziorem zawsze tuż przed górami: z gór spływa do jeziora potok)
+  const { BIOMES, LAKE_AT } = (() => {
+    const units = [[B.LAS, 60, 100], ['jezioro'], [B.PUSTYNIA, 60, 100], [B.LAKA, 30, 60], [B.MORZE, 80, 110]];
+    for (let i = units.length - 1; i > 0; i--) { const j = rint(0, i); [units[i], units[j]] = [units[j], units[i]]; }
+    if (units[0][0] === B.MORZE) units.push(units.shift());   // tuż za obozem nie ma morza
+    const parts = [];
+    for (const u of units) { if (u[0] === 'jezioro') { parts.push([B.LAKA, 40, 40, true]); parts.push([B.GORY, rint(60, 90), 0]); } else parts.push([u[0], rint(u[1], u[2]), 0]); }
+    const free = TW - 70 - 50, sum = parts.reduce((n, p) => n + p[1], 0);
+    const out = [[0, B.LAKA]]; let col = 70, lake = 0;
+    for (const p of parts) { if (p[3]) lake = col; out.push([col, p[0]]); col += p[3] ? 40 : Math.round(p[1] * (free - 40) / (sum - 40)); }
+    out.push([TW - 50, B.LAS]);
+    return { BIOMES: out, LAKE_AT: lake };
+  })();
   const biomeAt = (c) => { let b = B.LAKA; for (const [from, k] of BIOMES) if (c >= from) b = k; return b; };
   // płynna wysokość: każda kraina ma swój poziom i falistość, granice się przenikają
   const BASE = { [B.LAKA]: [52, 4], [B.LAS]: [50, 6], [B.GORY]: [28, 14], [B.PUSTYNIA]: [55, 5], [B.MORZE]: [76, 3] };
@@ -84,7 +103,7 @@
   const campLvl = surf[camp.col];
   for (let d = -14; d <= 26; d++) { const c = wrapC(camp.col + d), k = sm(0, 6, Math.min(d + 14, 26 - d)); surf[c] = Math.round(lerp(surf[c], campLvl, k)); }
   // jezioro na łące
-  const lakeA = 160, lakeB = 178;
+  const lakeA = LAKE_AT + 10, lakeB = LAKE_AT + 28;
   for (let c = lakeA; c <= lakeB; c++) surf[c] += Math.round(5 * Math.sin(Math.PI * (c - lakeA) / (lakeB - lakeA)));
   const lakeLevel = Math.min(surf[lakeA - 1], surf[lakeB + 1]) + 1;
 
@@ -1350,6 +1369,14 @@
 
   // ---------- pętla ----------
   const saved = loadWorld();
+  // czy w wylosowanym świecie da się żyć i rozwijać (potok na młyn, woda na most, miejsca na budowle)
+  const worldOk = () => !!creek && spans.length > 0 && [['forge', 48, 110], ['windmill', 50, 110], ['turbine', 56, 130]].every(([k, a, b]) => freeSite(camps[0], BUILD[k].w, a, b) != null);
+  if (IS_TESTRUN) console.log('SWIAT', SEED, worldOk(), JSON.stringify(BIOMES.map(([c, k]) => c + ':' + ['laka', 'las', 'gory', 'pust', 'morze'][k])), 'jezioro', lakeA, 'mosty', spans.length);
+  if (!saved && !TEST && !worldOk()) {
+    const n = Number(sessionStorage.getItem('terrarium-proby') || 0);
+    if (n < 12) { sessionStorage.setItem('terrarium-proby', String(n + 1)); localStorage.setItem('terrarium-ziarno', String(1 + Math.floor(Math.random() * 2e9))); location.reload(); return; }
+  }
+  sessionStorage.removeItem('terrarium-proby');
   if (Q.has('demo')) { // test: od razu wszystkie odkrycia i budowle w pierwszej osadzie (bez zapisu)
     const c = camps[0], t0 = nowS() - 30 * 86400; worldBorn = t0;
     for (const d of DEVS) dev[d.id] = t0;
