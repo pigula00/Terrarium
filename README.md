@@ -2,11 +2,13 @@
 
 Mrowisko w szkle na pulpicie Windows. Mały świat w pixel arcie, oglądany z boku, w którym garstka mieszkańców sama żyje, pracuje i rozwija cywilizację. Ty tylko patrzysz.
 
-- **Świat-pierścień** (600 × 140 kafelków): łąki, lasy, góry, pustynia, morze, jezioro, jaskinie i złoża. Noc wędruje dookoła świata.
-- **Czas jak u Ciebie**: w pierwszej osadzie jest ta sama godzina co na Twoim zegarze. Po zamknięciu aplikacji świat nadrabia do 3 dni nieobecności.
-- **Pory roku** (rok świata trwa 28 dni) i **pogoda**: wiatr, deszcz, śnieg, burze, lód na jeziorze.
-- **Rozwój**: chaty, pola, kopalnie, kamienne domy, totem, młyny, łodzie, kuźnia, mosty, kamienice z piętrem, a na końcu prąd z wiatru i wody.
-- **Pokolenia**: narodziny, starość, groby, nowe osady i ruiny opuszczonych.
+- **Świat-pierścień** (600 × 140 kafelków), za każdym razem z innym układem krain: łąki, lasy, góry, pustynia, morze, jezioro, jaskinie i złoża.
+- **Czas świata** biegnie 6× szybciej niż Twój zegar (doba trwa 4 godziny). Po zamknięciu aplikacji świat nadrabia zaległości.
+- **Ludzie z historią**: świat zaczyna dwoje ludzi. Rodzą się dzieci, przychodzą wędrowcy, powstają rodziny, każdy ma imię, zawód i charakter. Kliknij mieszkańca, żeby zobaczyć jego kartę.
+- **Kronika**: wszyscy, którzy kiedykolwiek żyli, trafiają do bazy SQLite ().
+- **Rozwój**: od ogniska przez pola, kopalnie, kamienne domy, młyny, kuźnię, mosty i prąd aż po metro, balony i samolot.
+- **Pory roku i pogoda**: wiatr, deszcz, śnieg, burze, lód na jeziorze.
+- **Koniec i początek**: po mniej więcej tygodniu cywilizacja odlatuje rakietą, ginie w katastrofie albo powoli wygasa, a w jej miejscu rodzi się nowy świat.
 
 Widoki: **tapeta** pod ikonami pulpitu, okrągły **widżet** z całym światem zwiniętym w planetkę albo zwykłe **okno**. Przełącza się je ikoną w zasobniku systemowym.
 

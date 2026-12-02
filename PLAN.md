@@ -39,6 +39,16 @@ Zasady:
   - najwyżej 4 osady, cmentarz do 24 grobów, las odrasta w miejscu wyciętych drzew
   - testy: `--q=demo=1` (wszystko zbudowane od razu), `rok=0.85` (chwila roku), `pogoda=burza` lub `pogoda=deszcz`, `nieobecnosc=360` (15 dni nadrabiania; z `--log` wypisuje STAN)
 
+- [x] 7. Cykl cywilizacji, ludzie z historią, podziemia i niebo
+  - czas świata biegnie 6× szybciej (doba = 4 godziny, rok = 16 dni); nadrabianie po zamknięciu i uśpieniu (do 12 dni świata)
+  - każdy świat ma losowy układ krain (ziarno), sprawdzany pod kątem potoku, mostu i miejsc na budowle
+  - start od dwojga ludzi; imiona i nazwiska, pary (bez rodzeństwa), dzieci, przybysze z daleka, zawody według potrzeb osady (z nakryciem głowy), cechy charakteru; ok. 150 osób po 40 dniach
+  - kronika w SQLite (): światy, wszyscy ludzie (rodzice, partner, zawód, przyczyna śmierci, dorobek), zdarzenia
+  - kliknięcie w mieszkańca (także na tapecie): karta z podstawami, po rozwinięciu rodzina, zajęcia, dorobek
+  - podziemia: węgiel, złoto, świecące kryształy, metro między osadami; kamera w górę i w dół (strzałki, kółko, przeciąganie)
+  - niebo: balony i samolot; koniec cyklu po ok. 35–45 dniach (ok. tydzień): odlot rakietą, katastrofa (powódź lub wieczna zima) albo wygaśnięcie; potem nowy świat
+  - testy: , , , , , , , ; z  wypisuje DZIEN (krzywa ludności) i STAN
+
 ## Jak wznowić pracę
 Przeczytaj ten plik, `git log` pokazuje ostatni działający punkt kontrolny.
 Uruchomienie: skrót `Terrarium.lnk` albo `npm start` (tapeta), `npm run okno` (okno).
