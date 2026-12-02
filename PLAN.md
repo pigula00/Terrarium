@@ -1,0 +1,33 @@
+# Terrarium – plan
+
+## Idea
+Mrowisko w szkle na pulpicie. Zamknięty, mały świat w **pixel arcie, widziany z boku**
+(przekrój: niebo, powierzchnia, podziemia). Żyje w nim garstka istot, które chodzą, zbierają,
+kopią, budują i wydeptują ścieżki. Patrzysz bez czytania: zmiany widać na ekranie, a nie w tekście.
+
+Zasady:
+- **Akwarium, a nie kosmos.** Jeden świat żyjący tygodniami, bez losowych resetów.
+- **Mało tekstu.** Najwyżej kilka podpisanych chwil dziennie.
+- **Ślady się kumulują.** Ścieżki, korytarze, chaty, groby, ruiny; po tygodniu widać historię.
+- **Czas w rytmie twojego dnia.** U ludu jest ta sama godzina co u ciebie.
+
+## Świat
+- Pas **ok. 600 × 140 kafelków** (2,5 ekranu), którego koniec łączy się z początkiem (pierścień).
+- Krainy: łąka z obozem, las, góry ze śniegiem, pustynia, morze z plażami, jezioro; pod ziemią jaskinie i złoża.
+- Pora dnia zależy od miejsca na pierścieniu: noc wędruje dookoła świata.
+
+## Widoki
+- **Tapeta:** płaski wycinek świata, ok. 12 px ekranu na kafelek, kamera powoli podąża za życiem.
+- **Widżet:** cały pas zwinięty w okrągłą planetkę (dzień z jednej strony, noc z drugiej).
+
+## Etapy
+- [x] 0. Porządki: nowy projekt, git, plan
+- [ ] 1. Makieta: pierścień z krainami, płaski widok z zawijaniem, planetka, dzień/noc, kilka istot
+- [ ] 2. Życie obozu: zbieranie, rąbanie, kopanie, chaty, ścieżki, narodziny (trwałe, z zapisem)
+- [ ] 3. Tapeta i widżet w aplikacji (moduły `main/wallpaper.js`, `main/win32.js` już są)
+- [ ] 4. Upływ pokoleń: dzieci, starość, groby, nowe osady, spotkania plemion
+- [ ] 5. Rzadkie wielkie chwile z podpisem i powolny rozwój (narzędzia, uprawy, wioska)
+
+## Jak wznowić pracę
+Przeczytaj ten plik, `git log` pokazuje ostatni działający punkt kontrolny.
+Uruchomienie: `npm start` (okno makiety).

@@ -1,0 +1,19 @@
+﻿<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <title>Akwarium â€“ prototyp</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #05060a; overflow: hidden; }
+    #c { position: fixed; inset: 0; width: 100vw; height: 100vh; image-rendering: pixelated; object-fit: cover; }
+    #hud { position: fixed; left: 14px; top: 10px; font: 600 13px/1.5 Consolas, 'Cascadia Mono', monospace; color: #f3ead2; text-shadow: 0 2px 0 #000, 0 0 6px #000; pointer-events: none; }
+    #hud span { color: #ffd27a; }
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <div id="hud"></div>
+  <script src="terrarium.js"></script>
+</body>
+</html>
+

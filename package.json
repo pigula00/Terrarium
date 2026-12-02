@@ -1,0 +1,21 @@
+﻿{
+  "name": "terrarium",
+  "version": "0.1.0",
+  "description": "Terrarium: zamknięty świat w pixel arcie jako żywa tapeta i widżet",
+  "main": "main/main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^45.5.0"
+  },
+  "dependencies": {
+    "koffi": "^3.4.0"
+  },
+  "allowScripts": {
+    "electron@45.5.0": true,
+    "koffi@3.4.0": true
+  }
+}
+
