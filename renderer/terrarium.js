@@ -197,7 +197,20 @@
     bridge: { s: 200, cost: {}, w: 0 },            // s: sekundy pracy na jedno przęsło (1 drewno)
     metro: { s: 60000, cost: { metal: 4, wood: 10 }, w: 1 },
     rocket: { s: 40000, cost: { metal: 10, gold: 4, crystal: 4 }, w: 3 },
+    // rzemiosło w wolnym czasie: drobne rzeczy, które zostają w osadzie
+    bench: { s: 300, cost: { wood: 2 }, w: 0 },
+    flowers: { s: 240, cost: {}, w: 0 },
+    garden: { s: 600, cost: { wood: 1 }, w: 0 },
+    well: { s: 1500, cost: { wood: 3, stone: 2 }, w: 0 },
+    shed: { s: 1200, cost: { wood: 6 }, w: 1 },
+    fence: { s: 900, cost: { wood: 4 }, w: 0 },
+    scarecrow: { s: 300, cost: { wood: 1 }, w: 0 },
+    sign: { s: 300, cost: { wood: 1 }, w: 0 },
+    pier: { s: 1200, cost: { wood: 5 }, w: 0 },
+    lookout: { s: 2400, cost: { wood: 10 }, w: 1 },
+    statue: { s: 3000, cost: { stone: 8 }, w: 1 },
   };
+  const CRAFT_NAME = { bench: 'ławkę', flowers: 'klomb z kwiatami', garden: 'ogródek warzywny', well: 'studnię', shed: 'drewutnię', fence: 'płot przy polach', scarecrow: 'stracha na wróble', sign: 'drogowskaz', pier: 'pomost', lookout: 'wieżę widokową', statue: 'pomnik' };
 
   // ---------- rośliny ----------
   const trees = [];
@@ -642,6 +655,57 @@
   const residents = (c) => people.filter((p) => p.home === c.id);
   const beds = (c) => 4 + c.huts.reduce((n, u) => n + (u.progress >= 1 && !u.ruin ? (u.big ? 8 : u.stone ? 4 : 3) : 0), 0);
   const needHut = (c, n) => !c.buildJob && c.huts.length < c.hutSites.length && n >= beds(c) - 3;
+  // ---------- wolny czas: coś tworzą, dbają o osadę, odpoczywają razem ----------
+  function planCraft(c) {
+    const n = residents(c).length, day = (nowS() - worldBorn) / 86400, has = (k) => buildsOf(c, k);
+    const mk = (kind, col, extra) => ({ kind, col: wrapC(col), owner: c.id, progress: 0, craft: true, ...extra });
+    const free = (col) => !isWet(wrapC(col)) && !builds.some((x) => x.kind !== 'bridge' && Math.abs(dWrap(x.col * T, wrapC(col) * T)) / T < 2) && at(wrapC(col), surf[wrapC(col)] - 1) !== GRAVE && Math.abs(dWrap(c.dig.shaftCol * T, wrapC(col) * T)) / T > 4;
+    const spare = (cost, keep) => Object.entries(cost).every(([k, v]) => (c.stock[k] || 0) >= v + keep);
+    const huts = c.huts.filter((u) => u.progress >= 1 && !u.ruin).length;
+    const opts = [];
+    if (!has('bench').length && free(c.col + 12)) opts.push(mk('bench', c.col + 12));
+    if (huts >= 1 && has('flowers').length < 3 && season < 2) { const o = [10, 18, 26].find((d) => free(c.col + d)); if (o != null) opts.push(mk('flowers', c.col + o)); }
+    if (huts >= 2 && has('garden').length < 1) { const o = [20].find((d) => free(c.col + d)); if (o != null) opts.push(mk('garden', c.col + o)); }
+    if (day > 2 && !has('well').length && free(c.col + 28)) opts.push(mk('well', c.col + 28));
+    if (day > 3 && !has('shed').length) { const col = freeSite(c, 1, 48, 90); if (col != null) opts.push(mk('shed', col)); }
+    if (c.fields.length >= 3 && !has('fence').length) opts.push(mk('fence', c.col + 40, { a: c.col + 35, b: c.col + 46 }));
+    if (c.fields.length >= 2 && !has('scarecrow').length) opts.push(mk('scarecrow', c.col + 39));
+    if (camps.filter((k) => k.settled && !k.abandoned).length > 1 && !has('sign').length) { const col = freeSite(c, 0, 50, 80); if (col != null) opts.push(mk('sign', col)); }
+    if (c.shore && !has('pier').length && Math.abs(dWrap(c.col * T, c.shore.land * T)) < 70 * T) opts.push(mk('pier', c.shore.land, { dir: c.shore.dir, wy: c.shore.wy }));
+    if (day > 6 && n >= 8 && !has('lookout').length) { const col = freeSite(c, 1, 48, 140); if (col != null) opts.push(mk('lookout', col)); }
+    if (dev.stone && firstDeath && !has('statue').length) {
+      const col = freeSite(c, 1, 48, 140), hero = 'założycieli osady';
+      if (col != null) opts.push(mk('statue', col, { honor: hero }));
+    }
+    const ok = opts.filter((x) => spare(BUILD[x.kind].cost, x.kind === 'flowers' ? 0 : 8));
+    return ok.length ? ok[rint(0, ok.length - 1)] : null;
+  }
+  function freeTime(p, c, n, elder) {
+    const r = rnd();
+    // dokończyć rozpoczętą rzecz
+    const todo = !elder && builds.find((x) => x.craft && x.owner === c.id && x.progress < 1 && !x.who);
+    if (todo && r < 0.8) { todo.who = p; p.job = todo; p.state = 'craft'; routeTo(p, craftSpot(todo), 0, false); return true; }
+    if (!elder && r < 0.45 && !needHut(c, n) && !c.buildJob) {   // najpierw dach nad głową i wspólne budowy
+      const nw = planCraft(c);
+      if (nw) { pay(c, BUILD[nw.kind].cost); builds.push(nw); nw.who = p; p.job = nw; p.state = 'craft'; routeTo(p, craftSpot(nw), 0, false); return true; }
+    }
+    // zapasy na zapas: drewno na zimę, jagody
+    if (!elder && r < 0.6 && c.stock.wood < 30 + n * 2) {
+      const live = trees.filter((t) => t.hp > 0).map((t) => ({ t, d: Math.abs(dWrap(p.x, t.col * T)) })).filter((x) => x.d < 120 * T).sort((a, b) => a.d - b.d);
+      if (live.length) { const t = live[rint(0, Math.min(3, live.length - 1))].t; p.job = t; p.state = 'chop'; routeTo(p, t.col * T - 3 * Math.sign(dWrap(p.x, t.col * T) || 1), 0, false); return true; }
+    }
+    const gardens = buildsOf(c, 'garden').filter((x) => done(x) && !x.tender);
+    if (gardens.length && season < 3 && r < 0.72) { const g = gardens[rint(0, gardens.length - 1)]; g.tender = p; p.job = g; p.state = 'garden'; routeTo(p, g.col * T + 1, 0, false); return true; }
+    const pier = buildsOf(c, 'pier').find((x) => done(x) && !x.who);
+    if (pier && season !== 3 && r < 0.8) { pier.who = p; p.job = pier; p.state = 'rodfish'; routeTo(p, pier.col * T + 2, 0, false); return true; }
+    if (r < 0.9 || elder) { // przy ognisku albo na ławce: siedzą i rozmawiają
+      const bench = buildsOf(c, 'bench').find(done), spot = bench && rnd() < 0.4 ? bench.col * T + rint(0, 3) : c.col * T + 2 + Math.round(Math.cos(p.sitAng + rnd()) * 14);
+      p.state = 'sit'; routeTo(p, spot, 0, false); p.timer = 150 + rnd() * 300; return true;
+    }
+    // spacer w ładne miejsce i rozglądanie się
+    p.state = 'stroll'; routeTo(p, p.x + (rnd() < 0.5 ? -1 : 1) * rint(30, 110) * T, 0, false); p.timer = 30 + rnd() * 60; return true;
+  }
+  const craftSpot = (x) => (x.kind === 'fence' ? x.a * T : x.kind === 'pier' ? x.col * T + 2 : (x.col - BUILD[x.kind].w - 1) * T + 2);
   function pickJob(p) {
     const c = campOf(p), n = residents(c).length;
     if (endState && endState.kind === 'powodz') { // powódź: wszyscy uciekają na najwyższe miejsce w okolicy
@@ -729,7 +793,8 @@
       } else routeTo(p, o.col * T + rint(-10, 10), 0, false);
       return;
     }
-    // wolny czas: spacer albo odpoczynek przy obozie
+    // wolny czas: coś tworzą albo odpoczywają razem
+    if (freeTime(p, c, n, elder)) return;
     if (r < 0.7) { p.state = 'wander'; routeTo(p, p.x + rint(-80, 80), 0, false); p.timer = 30 + rnd() * 90; }
     else { p.state = 'wander'; routeTo(p, c.col * T + rint(-20, 20), 0, false); p.timer = 120 + rnd() * 300; }
   }
@@ -745,6 +810,11 @@
     else if (s === 'home') p.state = 'rest';
     else if (s === 'migrate') { if (!c.settled) { c.settled = true; c.fireLit = true; c.founded = nowS(); moment(c.id === 1 ? 'Grupa mieszkańców dotarła na nowe ziemie i rozpaliła ognisko. Powstała druga osada.' : 'Wędrowcy rozpalili ognisko w nowym miejscu. Powstała kolejna osada.', c.col); } p.state = 'idle'; }
     else if (s === 'visit') { p.state = 'visiting'; }
+    else if (s === 'craft') { if (p.job && p.job.who === p) p.state = 'crafting'; else p.state = 'idle'; }
+    else if (s === 'garden') { p.state = 'gardening'; p.timer = 120 + rnd() * 140; }
+    else if (s === 'rodfish') { p.state = 'rodfishing'; p.timer = 300 + rnd() * 400; if (p.job) p.face = p.job.dir || 1; }
+    else if (s === 'sit') { p.state = 'sitting'; p.face = Math.sign(dWrap(p.x, c.col * T)) || 1; }
+    else if (s === 'stroll') { p.state = 'looking'; }
     else if (s === 'sow') { p.state = 'sowing'; p.timer = 90 + rnd() * 60; }
     else if (s === 'harvest') { p.state = 'harvesting'; p.timer = 90 + rnd() * 60; }
     else if (s === 'fish') { // wypływa łodzią
@@ -795,6 +865,23 @@
       else if (hut) { hut.progress = Math.min(1, hut.progress + k / HUT_BUILD_S); if (hut.progress >= 1) { if (dev.stone) hut.stone = true; c.buildJob = null; p.state = 'idle'; bump(p, 'built'); } }
       else p.state = 'idle';
     }
+    if (p.state === 'crafting') {
+      const x = p.job;
+      if (!x || x.who !== p || !builds.includes(x)) { p.job = null; p.state = 'idle'; }
+      else {
+        x.progress = Math.min(1, x.progress + dt * toolBoost(c) / BUILD[x.kind].s);
+        if (x.progress >= 1) {
+          x.who = null; p.job = null; p.state = 'idle'; bump(p, 'built');
+          const txt = x.kind === 'statue' ? `Mieszkańcy postawili kamienny pomnik${x.honor ? ' ku pamięci ' + x.honor : ''}. Dzieci słuchają opowieści o pierwszych dniach świata.` : x.kind === 'lookout' ? 'Na wzgórzu stanęła drewniana wieża widokowa. Wieczorami mieszkańcy wspinają się na nią, żeby popatrzeć na swój świat.' : null;
+          if (txt) moment(txt, x.col);
+          rec('event', { text: `${fullName(p)} ${p.sex === 'K' ? 'zbudowała' : 'zbudował'} ${CRAFT_NAME[x.kind]}.`, who: p.id });
+        }
+      }
+    }
+    if (p.state === 'gardening' && p.timer <= 0) { if (p.job) p.job.tender = null; p.job = null; if (rnd() < 0.5 && c.stock.food < 40 + residents(c).length * 3) { p.carry = 'food'; p.state = 'carry'; home(); } else p.state = 'idle'; }
+    if (p.state === 'rodfishing' && p.timer <= 0) { if (p.job) p.job.who = null; p.job = null; if (rnd() < 0.6 && c.stock.food < 40 + residents(c).length * 3) { bump(p, 'fish'); p.carry = 'food'; p.state = 'carry'; home(); } else p.state = 'idle'; }
+    if (p.state === 'looking') { if (Math.floor(p.timer / 6) % 2) p.face = -Math.abs(p.face || 1); else p.face = Math.abs(p.face || 1); if (p.timer <= 0) p.state = 'idle'; }
+    if (p.state === 'sitting' && p.timer <= 0) p.state = 'idle';
     if (p.state === 'visiting' && p.timer <= 0) { p.state = 'wander'; p.timer = 0; home(); }
     if (p.state === 'sowing' && p.timer <= 0) { const fl = p.job; if (fl) { fl.planted = nowS(); fl.g = 0; fl.worker = null; if (c.stock.food > 0) c.stock.food--; } p.job = null; p.state = 'idle'; }
     if (p.state === 'harvesting' && p.timer <= 0) { const fl = p.job; if (fl) { fl.planted = 0; fl.g = 0; fl.worker = null; c.stock.food += 5 + millBonus(c); } p.job = null; p.carry = 'food'; p.state = 'carry'; home(); }
@@ -1016,13 +1103,13 @@
           if (c.digBusy === p) c.digBusy = null;
           if (c.buildJob && c.buildJob.who === p) c.buildJob.who = null;
           for (const fl of c.fields) if (fl.worker === p) fl.worker = null;
-          for (const s of builds) if (s.who === p) s.who = null;
+          for (const s of builds) { if (s.who === p) s.who = null; if (s.tender === p) s.tender = null; }
           if (p.state === 'fishing') { if (c.boat && c.boat.who === p) c.boat.dur = Math.min(c.boat.dur, c.boat.t + 60); } // rybak wraca przed nocą
           else { p.state = 'home'; p.carry = null; routeTo(p, c.col * T + 2 + Math.round(Math.cos(p.sitAng) * 14), 0, false); }
         }
       } else if (p.state === 'rest' || p.state === 'home') p.state = 'idle';
       if (!move(p, dt)) {
-        if (['chop', 'gather', 'dig', 'build', 'carry', 'home', 'migrate', 'visit', 'sow', 'harvest', 'fish', 'smelt'].includes(p.state) || ((p.state === 'wander' || p.state === 'play') && p.timer <= 0)) arrive(p);
+        if (['chop', 'gather', 'dig', 'build', 'carry', 'home', 'migrate', 'visit', 'sow', 'harvest', 'fish', 'smelt', 'craft', 'garden', 'rodfish', 'sit', 'stroll'].includes(p.state) || ((p.state === 'wander' || p.state === 'play') && p.timer <= 0)) arrive(p);
         else if (p.state === 'idle') pickJob(p);
         workTick(p, dt);
       }
@@ -1087,7 +1174,7 @@
       v: 3, seed: SEED, savedAt: simNow, real: Date.now(),
       tile: b64.enc(tile), wall: b64.enc(wall), traffic: Array.from(traffic, (v) => Math.round(v)),
       trees: trees.map((t) => ({ col: t.col, base: t.base, h: t.h, r: t.r, hp: t.hp, top: t.top, pine: t.pine, felled: !!t.felled, regrowAt: t.regrowAt || 0 })),
-      bushes, dev, worldBorn, moments, firstDeath, weather, builds: builds.map(({ who, ...s }) => s),
+      bushes, dev, worldBorn, moments, firstDeath, weather, builds: builds.map(({ who, tender, ...s }) => s),
       camps: camps.map((c) => ({ ...c, buildJob: c.buildJob ? { col: c.buildJob.col, rebuild: !!c.buildJob.rebuild, totem: !!c.buildJob.totem, storey: !!c.buildJob.storey, bi: c.buildJob.struct ? builds.indexOf(c.buildJob.struct) : -1 } : null, digBusy: null, boat: null, fields: c.fields.map((fl) => ({ col: fl.col, planted: fl.planted, g: fl.g || 0 })) })),
       nextId, bornCount, nextWanderer, firsts: [firstBirth, firstPair, firstWanderer], endState,
       people: people.map((p) => ({ hidden: false, x: p.x, skin: p.skin, cloth: p.cloth, hair: p.hair, child: p.child, ate: p.ate, sitAng: p.sitAng, speed: p.speed, home: p.home, born: p.born, life: p.life, migrating: p.state === 'migrate',
@@ -1538,12 +1625,75 @@
       }
     }
   }
+  function drawCraft(s, x, y, camX, camY, t) {
+    const pr = s.progress, R = (c, x0, y0, w, h) => { ctx.fillStyle = c; ctx.fillRect(x0, y0, w, h); };
+    const wood = '#8a5a32', dark = '#5a3a1e', stone = '#9a9aa2';
+    if (pr < 1 && s.kind !== 'pier' && s.kind !== 'fence') { // budowa: rosnący stosik materiału i rama
+      const h = 1 + Math.round(pr * (BUILD[s.kind].w ? 10 : 5));
+      R(s.kind === 'statue' || s.kind === 'well' ? stone : wood, x - 2, y - 1, 5, 1); R(dark, x - 2, y - h, 1, h); R(dark, x + 2, y - h, 1, h);
+      return;
+    }
+    const snow = look.snow > 0.5;
+    switch (s.kind) {
+      case 'bench': R(wood, x - 3, y - 3, 7, 1); R(dark, x - 3, y - 2, 1, 2); R(dark, x + 3, y - 2, 1, 2); R(dark, x - 3, y - 5, 1, 2); R(wood, x - 3, y - 5, 4, 1); break;
+      case 'flowers': {
+        R('#6a4a2c', x - 2, y - 1, 6, 1);
+        if (season < 3 && !snow) for (let i = 0; i < 3; i++) { const fx = x - 2 + i * 2, sw = Math.sin(t * 1.3 + i + s.col) > 0.7 ? 1 : 0; R('#4a8a3a', fx, y - 3, 1, 2); R(['#e04a6a', '#f0d040', '#b060e0'][(i + s.col) % 3], fx + sw, y - 4, 1, 1); }
+        break;
+      }
+      case 'garden': {
+        R('#5a3a22', x - 3, y - 1, 8, 1); R(dark, x - 4, y - 2, 1, 2); R(dark, x + 5, y - 2, 1, 2);
+        if (season < 3 && !snow) for (let i = 0; i < 4; i++) { const big = season >= 1; R(i % 2 ? '#5aa040' : '#3a8a3a', x - 3 + i * 2, y - (big ? 3 : 2), big ? 2 : 1, big ? 2 : 1); if (season === 2 && i % 2 === 0) R('#e07a20', x - 3 + i * 2, y - 1, 1, 1); }
+        break;
+      }
+      case 'well': {
+        for (let i = 0; i < 7; i++) R(i % 2 ? stone : '#8a8a92', x - 3 + i, y - 3, 1, 3);
+        R('#2a3a5a', x - 2, y - 3, 5, 1); R(dark, x - 3, y - 9, 1, 6); R(dark, x + 3, y - 9, 1, 6); R('#a04a2a', x - 4, y - 10, 9, 1); R('#a04a2a', x - 3, y - 11, 7, 1);
+        R('#c8b890', x, y - 9, 1, 3); R('#6a6a72', x - 1, y - 6, 3, 2);
+        break;
+      }
+      case 'shed': {
+        const x0 = x - 6; R(dark, x0, y - 8, 1, 8); R(dark, x0 + 11, y - 7, 1, 7); R('#4a3020', x0 + 1, y - 7, 10, 7);
+        for (let rw = 0; rw < 3; rw++) for (let k = 0; k < 3; k++) { R('#7a4e2c', x0 + 1 + k * 3 + (rw % 2), y - 2 - rw * 2, 3, 2); R('#c8986a', x0 + 1 + k * 3 + (rw % 2), y - 2 - rw * 2, 1, 1); }
+        R(snow ? '#e8eef4' : '#6a4a2a', x0 - 1, y - 9, 14, 1); R(snow ? '#e8eef4' : '#6a4a2a', x0, y - 8, 12, 1);
+        break;
+      }
+      case 'fence': {
+        const pr2 = s.progress;
+        for (const end of [s.a, s.b]) { const ex = Math.round(sxOf(end * T + 2, camX)), ey = groundY(end) - camY; if (pr2 < 1 && end === s.b) continue; R(dark, ex - 3, ey - 4, 1, 4); R(dark, ex, ey - 4, 1, 4); R(dark, ex + 3, ey - 4, 1, 4); R(wood, ex - 3, ey - 3, 7, 1); R(wood, ex - 3, ey - 1, 7, 1); }
+        break;
+      }
+      case 'scarecrow': {
+        R(dark, x, y - 9, 1, 9); R(wood, x - 3, y - 7, 7, 1); R('#a04a2a', x - 1, y - 7, 3, 3); R('#e8c890', x - 1, y - 10, 3, 2); R('#3a3020', x - 2, y - 11, 5, 1); R('#3a3020', x - 1, y - 12, 3, 1);
+        if (Math.sin(t * 2 + s.col) > 0.6) R('#e8c890', x + 3, y - 8, 1, 1);
+        break;
+      }
+      case 'sign': R(dark, x, y - 7, 1, 7); R(wood, x - 2, y - 7, 6, 2); R(wood, x + 4, y - 6, 1, 1); R('#d8c8a0', x - 1, y - 6, 4, 1); break;
+      case 'pier': {
+        const wyy = (s.wy || SEA) * T - camY, len = Math.round(18 * pr), dir = s.dir || 1;
+        for (let k = 0; k < len; k++) { const px = x + dir * k; R(k % 3 ? wood : '#a07040', px, wyy - 2, 1, 1); if (k % 6 === 5) R(dark, px, wyy - 1, 1, 4); }
+        break;
+      }
+      case 'lookout': {
+        R(dark, x - 3, y - 20, 1, 20); R(dark, x + 3, y - 20, 1, 20); for (let k = 0; k < 4; k++) R(wood, x - 3, y - 4 - k * 4, 7, 1);
+        R(wood, x - 4, y - 20, 9, 1); R(dark, x - 4, y - 23, 1, 3); R(dark, x + 4, y - 23, 1, 3); R('#a04a2a', x - 5, y - 24, 11, 1); R('#a04a2a', x - 3, y - 25, 7, 1);
+        R('#c03a2a', x + 1, y - 29 + (Math.sin(t * 3) > 0 ? 0 : 1), 3, 1); R(dark, x, y - 29, 1, 4);
+        break;
+      }
+      case 'statue': {
+        R('#7a7a82', x - 3, y - 3, 7, 3); R('#8a8a92', x - 2, y - 4, 5, 1);
+        R('#a8a8b0', x - 1, y - 11, 3, 7); R('#b8b8c0', x - 1, y - 13, 3, 2); R('#a8a8b0', x + 2, y - 10, 1, 3);
+        break;
+      }
+    }
+  }
   function drawBuild(s, camX, camY, t, night, dt) {
     if (s.kind === 'bridge') { drawBridge(s, camX, camY); return; }
     if (s.kind === 'metro') { drawMetro(s, camX, camY, t); return; }
     if (s.kind === 'rocket') { drawRocket(s, camX, camY, t); return; }
     const W = BUILD[s.kind].w, x = Math.round(sxOf(s.col * T + 2, camX)), y = groundY(s.col) - camY;
     if (x < -60 || x > VW + 60) return;
+    if (s.craft) { drawCraft(s, x, y, camX, camY, t); return; }
     if (s.progress < 1) { if (s.kind !== 'lamp') scaffold(x - W * T - 2, s.kind === 'hydro' || s.kind === 'watermill' ? groundY(s.col - 2) - camY : y, W * T * 2 + 5, s.progress); return; }
     const pw = powerOn();
     if (s.kind === 'mine') { // wieża szybowa z kołem i wózek z urobkiem
@@ -1690,6 +1840,20 @@
       return;
     }
     const H = p.child ? 5 : 7, walking = p.route.length > 0, f = Math.floor(p.frame) % 2;
+    const sitting = !walking && (p.state === 'sitting' || (p.state === 'rest' && !(solar(H0) >= 22 || solar(H0) < 5.5)));
+    const crouch = !walking && (p.state === 'gardening' || p.state === 'picking' || p.state === 'harvesting' || p.state === 'sowing');
+    if (sitting || crouch) { // siedzi przy ognisku albo kuca przy grządce
+      const yb = y + 2;
+      ctx.fillStyle = '#3a2a1e'; if (sitting) ctx.fillRect(x + (p.face > 0 ? 1 : -2), y - 1, 2, 1); else ctx.fillRect(x - 1, y - 1, 3, 1);
+      ctx.fillStyle = p.cloth; ctx.fillRect(x - 1, yb - H + 2, 3, H - 5);
+      ctx.fillStyle = p.skin; ctx.fillRect(x - 1, yb - H, 3, 2);
+      ctx.fillStyle = isElder(p) ? '#c8c8c8' : p.hair; ctx.fillRect(x - 1, yb - H, 3, 1); if (p.sex === 'K') ctx.fillRect(x - p.face, yb - H + 1, 1, p.child ? 1 : 2);
+      ctx.fillStyle = p.skin; ctx.fillRect(x + p.face * 2, crouch ? y - 2 + (Math.floor(t * 3 + p.id) % 2) : yb - H + 3, 1, 1);
+      if (sitting && Math.floor(t * 0.7 + p.id * 1.7) % 6 === 0 && people.some((q) => q !== p && q.state === p.state && Math.abs(q.x - p.x) < 16)) { // rozmowa
+        ctx.fillStyle = 'rgba(255,255,255,0.75)'; const k = Math.floor(t * 3) % 3; for (let i = 0; i <= k; i++) ctx.fillRect(x - 1 + i * 2, yb - H - 3, 1, 1);
+      }
+      return;
+    }
     const sh = solar(H0), sleeping = p.state === 'rest' && (sh >= 22 || sh < 5.5);
     if (sleeping) {
       ctx.fillStyle = p.cloth; ctx.fillRect(x - 2, y - 2, 5, 2); ctx.fillStyle = p.skin; ctx.fillRect(x + 3 * p.face, y - 2, 2, 2);
@@ -1710,9 +1874,13 @@
       if (p.prof === 'kowal') { ctx.fillStyle = '#4a3a2a'; ctx.fillRect(x - 1, y - 4, 3, 2); }
     }
     if (old && !p.carry) { ctx.fillStyle = '#7a5a3a'; ctx.fillRect(x + p.face * 2, y - 4, 1, 4); }
-    const act = ['chopping', 'digging', 'building', 'picking'].includes(p.state), swing = act && Math.floor(t * 4) % 2;
+    const act = ['chopping', 'digging', 'building', 'picking', 'crafting'].includes(p.state), swing = act && Math.floor(t * 4) % 2;
+    if (p.state === 'rodfishing' && !walking) { // wędka nad wodą
+      ctx.fillStyle = '#6a4a2a'; for (let k = 1; k <= 5; k++) ctx.fillRect(x + p.face * (1 + k), y - H + 3 - k, 1, 1);
+      ctx.fillStyle = 'rgba(230,230,230,0.6)'; const ly = y - H - 2, bob = Math.sin(t * 2 + p.id) > 0.85 ? 1 : 0; ctx.fillRect(x + p.face * 7, ly, 1, 8 + bob); ctx.fillStyle = '#e04a3a'; ctx.fillRect(x + p.face * 7, ly + 8 + bob, 1, 1);
+    }
     ctx.fillStyle = p.skin; ctx.fillRect(x + p.face * 2, y - H + 3 - (swing ? 1 : 0), 1, 1);
-    if (p.state === 'chopping' || p.state === 'digging' || p.state === 'building') { ctx.fillStyle = '#9a9aa2'; ctx.fillRect(x + p.face * (swing ? 3 : 2), y - H + (swing ? 0 : 2), 1, 2); }
+    if (p.state === 'chopping' || p.state === 'digging' || p.state === 'building' || p.state === 'crafting') { ctx.fillStyle = '#9a9aa2'; ctx.fillRect(x + p.face * (swing ? 3 : 2), y - H + (swing ? 0 : 2), 1, 2); }
     if (p.carry === 'wood') { ctx.fillStyle = '#8a5a32'; ctx.fillRect(x - 2, y - H - 1, 5, 1); }
     if (p.carry === 'food') { ctx.fillStyle = '#c43a52'; ctx.fillRect(x, y - H - 1, 2, 1); }
   }
@@ -1884,7 +2052,7 @@
   if (saved) setTimeout(() => {
     const away = Q.has('nieobecnosc') ? Number(Q.get('nieobecnosc')) * 3600 : Math.min(MAX_CATCH_S, Math.max(0, (Date.now() - (saved.real || Date.now())) / 1000 * TIME_SCALE));   // test: godziny świata
     catchUp(away);
-    if (Q.has('nieobecnosc')) console.log('STAN', stan());
+    if (Q.has('nieobecnosc')) { console.log('STAN', stan()); console.log('RZEMIOSLO', builds.filter((x) => x.craft).map((x) => x.kind + (x.progress < 1 ? '(' + Math.round(x.progress * 100) + '%)' : '')).join(' '), 'STANY', JSON.stringify(people.reduce((m, p) => { m[p.state] = (m[p.state] || 0) + 1; return m; }, {}))); }
     last = performance.now();
   }, 400);
   updateSeason(nowS());
@@ -1924,7 +2092,7 @@
   // ---------- karta mieszkańca (kliknięcie w postać) ----------
   const cardEl = document.getElementById('card');
   let sel = null, selDead = null, cardOpen = false, cardMore = false, cardUntil = 0, lifeData = null;
-  const STATE_TXT = { chopping: 'rąbie drzewo', chop: 'idzie po drewno', digging: 'kopie', dig: 'schodzi do kopalni', building: 'buduje', build: 'idzie na budowę', picking: 'zbiera jagody', gather: 'idzie po jagody', sowing: 'sieje zboże', sow: 'idzie w pole', harvesting: 'zbiera plony', harvest: 'idzie na żniwa', fishing: 'łowi ryby', fish: 'idzie do łodzi', smelting: 'wytapia metal', smelt: 'idzie do kuźni', rest: 'odpoczywa przy ognisku', home: 'wraca do domu', play: 'bawi się', migrate: 'wędruje', visit: 'idzie w odwiedziny', visiting: 'jest w odwiedzinach', carry: 'niesie zapasy do osady', wander: 'spaceruje', idle: 'zastanawia się, co robić' };
+  const STATE_TXT = { chopping: 'rąbie drzewo', chop: 'idzie po drewno', digging: 'kopie', dig: 'schodzi do kopalni', building: 'buduje', build: 'idzie na budowę', picking: 'zbiera jagody', gather: 'idzie po jagody', sowing: 'sieje zboże', sow: 'idzie w pole', harvesting: 'zbiera plony', harvest: 'idzie na żniwa', fishing: 'łowi ryby', fish: 'idzie do łodzi', smelting: 'wytapia metal', smelt: 'idzie do kuźni', rest: 'odpoczywa przy ognisku', home: 'wraca do domu', play: 'bawi się', migrate: 'wędruje', visit: 'idzie w odwiedziny', visiting: 'jest w odwiedzinach', carry: 'niesie zapasy do osady', wander: 'spaceruje', idle: 'zastanawia się, co robić', craft: 'idzie coś zbudować', crafting: 'buduje', garden: 'idzie do ogródka', gardening: 'pracuje w ogródku', rodfish: 'idzie na pomost', rodfishing: 'łowi ryby z pomostu', sit: 'idzie posiedzieć przy ognisku', sitting: 'siedzi i rozmawia', stroll: 'idzie na spacer', looking: 'podziwia okolicę' };
   const CARRY_TXT = { wood: 'drewno', food: 'jedzenie', stone: 'kamień', ore: 'rudę', metal: 'metal' };
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
   const dayOf = (t) => Math.floor((t - (worldBorn || 0)) / 86400) + 1;
@@ -1933,6 +2101,7 @@
   function stateText(p) {
     if (p.child && p.state === 'rest') return 'śpi przy ognisku';
     let s = STATE_TXT[p.state] || p.state;
+    if ((p.state === 'crafting' || p.state === 'craft') && p.job && CRAFT_NAME[p.job.kind]) s = (p.state === 'craft' ? 'idzie zbudować ' : 'buduje ') + CRAFT_NAME[p.job.kind];
     if (p.state === 'rest' && (solar(H0) >= 22 || solar(H0) < 5.5)) s = 'śpi';
     if (p.carry && p.state === 'carry') s = 'niesie ' + (CARRY_TXT[p.carry] || p.carry) + ' do osady';
     return s;

@@ -51,6 +51,8 @@ Zasady:
 
 - [x] Dodatki: autostart przy logowaniu (Harmonogram zadań, przełącznik w zasobniku), tapeta pokazuje się od razu, a nadrabianie idzie po chwili; tapeta na wszystkich monitorach jako jeden pas (równo w pionie); kamera tapety sama płynie powoli w jedną stronę (`dryf=px/s`), po ręcznym przesunięciu stoi minutę; wielkie chwile i start rakiety na chwilę ją zatrzymują; przybliżenie (2–8 px ekranu na piksel): w zasobniku „Przybliżenie”, na tapecie Shift + wciśnięte kółko w górę/dół, w oknie Ctrl+kółko lub +/−; nie dalej niż cały świat naraz (test: `zoom=N`, `zoomdo=N`); tło dopasowane do krainy przed tobą (dalsze łąki, lasy z koronami drzew, ośnieżone góry, wydmy, płaski horyzont morza z wyspami), dwie warstwy z paralaksą przesuwające się płynnie
 
+- [x] Wolny czas: zamiast stać, mieszkańcy budują drobne rzeczy (ławka, klomby, ogródek, studnia, drewutnia, płot i strach na wróble przy polach, drogowskaz, pomost, wieża widokowa, pomnik), robią zapasy drewna, pracują w ogródku, łowią z pomostu, siedzą i rozmawiają przy ognisku, spacerują; dzieci się bawią (z `nieobecnosc` wypisuje RZEMIOSLO i STANY)
+
 ## Jak wznowić pracę
 Przeczytaj ten plik, `git log` pokazuje ostatni działający punkt kontrolny.
 Uruchomienie: skrót `Terrarium.lnk` albo `npm start` (tapeta), `npm run okno` (okno).
