@@ -210,8 +210,9 @@
     lookout: { s: 2400, cost: { wood: 10 }, w: 1 },
     statue: { s: 3000, cost: { stone: 8 }, w: 1 },
     pen: { s: 1500, cost: { wood: 8 }, w: 2 },
+    harbor: { s: 4000, cost: { wood: 20, stone: 10 }, w: 0 },
   };
-  const CRAFT_NAME = { pen: 'zagrodę dla owiec i kur', bench: 'ławkę', flowers: 'klomb z kwiatami', garden: 'ogródek warzywny', well: 'studnię', shed: 'drewutnię', fence: 'płot przy polach', scarecrow: 'stracha na wróble', sign: 'drogowskaz', pier: 'pomost', lookout: 'wieżę widokową', statue: 'pomnik' };
+  const CRAFT_NAME = { pen: 'zagrodę dla owiec i kur', harbor: 'port nad morzem', bench: 'ławkę', flowers: 'klomb z kwiatami', garden: 'ogródek warzywny', well: 'studnię', shed: 'drewutnię', fence: 'płot przy polach', scarecrow: 'stracha na wróble', sign: 'drogowskaz', pier: 'pomost', lookout: 'wieżę widokową', statue: 'pomnik' };
 
   // ---------- rośliny ----------
   const trees = [];
@@ -678,6 +679,7 @@
       const col = freeSite(c, 1, 48, 140), hero = 'założycieli osady';
       if (col != null) opts.push(mk('statue', col, { honor: hero }));
     }
+    if (dev.metal && c.shore && seaRun(c.shore) >= 40 && !has('harbor').length && Math.abs(dWrap(c.col * T, c.shore.land * T)) < 70 * T) opts.push(mk('harbor', c.shore.land, { dir: c.shore.dir, wy: c.shore.wy }));
     if (dev.farming && day > 4 && c.fields.length >= 2 && !has('pen').length) { const col = freeSite(c, 2, 48, 110); if (col != null) opts.push(mk('pen', col, { sheep: 3, hens: 4 })); }
     const ok = opts.filter((x) => spare(BUILD[x.kind].cost, x.kind === 'flowers' ? 0 : 8));
     return ok.length ? ok[rint(0, ok.length - 1)] : null;
@@ -713,7 +715,7 @@
     // spacer w ładne miejsce i rozglądanie się
     p.state = 'stroll'; routeTo(p, p.x + (rnd() < 0.5 ? -1 : 1) * rint(30, 110) * T, 0, false); p.timer = 30 + rnd() * 60; return true;
   }
-  const craftSpot = (x) => (x.kind === 'fence' ? x.a * T : x.kind === 'pier' ? x.col * T + 2 : (x.col - BUILD[x.kind].w - 1) * T + 2);
+  const craftSpot = (x) => (x.kind === 'fence' ? x.a * T : x.kind === 'pier' || x.kind === 'harbor' ? x.col * T + 2 : (x.col - BUILD[x.kind].w - 1) * T + 2);
   function pickJob(p) {
     const c = campOf(p), n = residents(c).length;
     if (endState && endState.kind === 'powodz') { // powódź: wszyscy uciekają na najwyższe miejsce w okolicy
@@ -891,7 +893,7 @@
         x.progress = Math.min(1, x.progress + dt * toolBoost(c) / BUILD[x.kind].s);
         if (x.progress >= 1) {
           x.who = null; p.job = null; p.state = 'idle'; bump(p, 'built');
-          const txt = x.kind === 'statue' ? `Mieszkańcy postawili kamienny pomnik${x.honor ? ' ku pamięci ' + x.honor : ''}. Dzieci słuchają opowieści o pierwszych dniach świata.` : x.kind === 'lookout' ? 'Na wzgórzu stanęła drewniana wieża widokowa. Wieczorami mieszkańcy wspinają się na nią, żeby popatrzeć na swój świat.' : null;
+          const txt = x.kind === 'statue' ? `Mieszkańcy postawili kamienny pomnik${x.honor ? ' ku pamięci ' + x.honor : ''}. Dzieci słuchają opowieści o pierwszych dniach świata.` : x.kind === 'harbor' ? 'Nad morzem stanął port z drewnianym nabrzeżem i dźwigiem. Mieszkańcy wypatrują pierwszych statków.' : x.kind === 'lookout' ? 'Na wzgórzu stanęła drewniana wieża widokowa. Wieczorami mieszkańcy wspinają się na nią, żeby popatrzeć na swój świat.' : null;
           if (txt) moment(txt, x.col);
           rec('event', { text: `${fullName(p)} ${p.sex === 'K' ? 'zbudowała' : 'zbudował'} ${CRAFT_NAME[x.kind]}.`, who: p.id });
         }
@@ -1217,6 +1219,79 @@
   }
   let hardWinter = false;
 
+  // ---------- port i statki ----------
+  const seaCol = (c) => tile[SEA * TW + c] === WATER && surf[c] >= SEA;
+  function seaRun(sh) { // ile kolumn otwartego morza za brzegiem
+    if (!sh || sh.wy < SEA - 1) return 0;
+    let n = 0; while (n < 300 && seaCol(wrapC(sh.water + sh.dir * n))) n++;
+    return n;
+  }
+  const ships = [];   // statki zawijające do portów (nie zapisywane)
+  function shipTick(dt, now) {
+    const sh = solar(H0);
+    for (const hb of builds) {
+      if (hb.kind !== 'harbor' || !done(hb) || ships.some((x) => x.harbor === hb)) continue;
+      if (sh < 7 || sh > 16 || rnd() > dt / (3600 * 4)) continue;
+      const c = campById(hb.owner), run = seaRun(c.shore); if (run < 40) continue;
+      const dock = hb.col * T + 2 + hb.dir * 40, far = hb.col * T + 2 + hb.dir * Math.min(run - 4, 160) * T;
+      ships.push({ harbor: hb, x: wrapX(far), far: wrapX(far), dock: wrapX(dock), dir: -hb.dir, phase: 'in', t: 0, steam: !!dev.power });
+    }
+    for (let i = ships.length - 1; i >= 0; i--) {
+      const S = ships[i], sp = (S.steam ? 7 : 4) * dt;
+      if (!builds.includes(S.harbor)) { ships.splice(i, 1); continue; }
+      if (S.phase === 'in' || S.phase === 'out') {
+        const tgt = S.phase === 'in' ? S.dock : S.far, d = dWrap(S.x, tgt);
+        S.dir = Math.sign(d) || S.dir;
+        if (Math.abs(d) <= sp) {
+          S.x = tgt;
+          if (S.phase === 'out') { ships.splice(i, 1); continue; }
+          S.phase = 'dock'; S.t = 0;
+          const c = campById(S.harbor.owner);   // handel z marynarzami
+          c.stock.metal = (c.stock.metal || 0) + 2; c.stock.food += 6; if (c.stock.wood > 40) c.stock.wood -= 6;
+          const txt = S.steam ? 'Do portu zawinął parowiec. Marynarze wyładowują metal i jedzenie, a zabierają drewno.' : 'Do portu zawinął żaglowiec z dalekich krain. Marynarze wymieniają metal i przyprawy na drewno i zboże.';
+          if (!dev.statek) { dev.statek = now; moment(txt, S.harbor.col); } else rec('event', { text: txt });
+        } else S.x = wrapX(S.x + Math.sign(d) * sp);
+      } else if (S.phase === 'dock') { S.t += dt; if (S.t > 900) { S.phase = 'out'; S.dir = Math.sign(dWrap(S.x, S.far)) || 1; } }
+    }
+  }
+  let seaRuns = null;
+  function drawShip(x, wy, dir, t, steam) {
+    const y = wy + Math.round(Math.sin(t * 1.6 + x * 0.05) * 0.6);
+    const P = (c, dx, dy, w = 1, h = 1) => { ctx.fillStyle = c; ctx.fillRect(dir > 0 ? x + dx : x - dx - w + 1, y + dy, w, h); };
+    if (steam) {
+      P('#2a2a34', -9, -2, 19, 2); P('#8a2a2a', -8, 0, 17, 1); P('#2a2a34', 10, -3, 1, 2);
+      P('#e8e8ec', -6, -5, 10, 3); for (let k = -5; k < 4; k += 2) P('#3a4a6a', k, -4);
+      P('#c03a2a', 0, -9, 2, 4); P('#1a1a1a', 0, -9, 2, 1);
+      for (let i = 0; i < 4; i++) { const ph = (t * 0.5 + i / 4) % 1; ctx.fillStyle = `rgba(70,70,76,${(0.55 * (1 - ph)).toFixed(2)})`; const sx = (dir > 0 ? x : x - 1) - dir * Math.round(ph * 10); ctx.fillRect(sx, y - 11 - Math.round(ph * 9), 2 + Math.round(ph * 2), 2); }
+    } else {
+      P('#5a3a20', -8, -2, 17, 2); P('#4a2e18', -7, 0, 15, 1); P('#7a5030', -8, -3, 17, 1); P('#5a3a20', 9, -4, 1, 2);
+      P('#6a4428', -8, -6, 4, 3);
+      P('#4a3018', 0, -17, 1, 14);
+      const bil = Math.sin(t * 0.8 + x * 0.1) > 0 ? 1 : 0;
+      for (let k = 0; k < 10; k++) P(k % 3 ? '#f0ece0' : '#e2ddd0', 1, -15 + k, 3 + Math.floor(k / 2) + (k > 3 && k < 8 ? bil : 0), 1);
+      for (let k = 0; k < 6; k++) P('#e8e4d8', -1 - Math.floor(k / 2), -12 + k, 1 + Math.floor(k / 2), 1);
+      P('#c03a2a', 1, -18 + (Math.floor(t * 3) % 2), 3, 1);
+    }
+  }
+  function drawShips(camX, camY, t) {
+    const wy = SEA * T - camY;
+    for (const S of ships) { const x = Math.round(sxOf(S.x, camX)); if (x > -30 && x < VW + 30) drawShip(x, wy, S.dir, t, S.steam); }
+    if (!dev.boats) return;
+    if (!seaRuns) { // dalekie statki płyną wzdłuż szerokich mórz
+      seaRuns = [];
+      let c0 = 0; while (c0 < TW && seaCol(c0)) c0++;
+      for (let k = 0, run = 0, start = 0; k <= TW; k++) {
+        const c = wrapC(c0 + k), w = k < TW && seaCol(c);
+        if (w) { if (!run) start = c; run++; } else { if (run >= 90) seaRuns.push({ a: start, len: run }); run = 0; }
+      }
+    }
+    seaRuns.forEach((r, i) => {
+      const L = (r.len - 20) * T, u = (t * (dev.power ? 4 : 2.5) + hash(i, 9) * L * 2) % (2 * L), fw = u < L, pos = fw ? u : 2 * L - u;
+      const x = Math.round(sxOf((r.a + 10) * T + pos, camX));
+      if (x > -30 && x < VW + 30) drawShip(x, wy, fw ? 1 : -1, t, !!dev.power && i % 2 === 0);
+    });
+  }
+
   // ---------- święta: wesela, dożynki, pogrzeby ----------
   // zabawa trwa wieczorem (od zmierzchu do późnej nocy) w dniu, w którym ją zaplanowano
   function planParty(c, kind, a, b) { c.party = { kind, from: nowS(), a: a ? a.id : null, b: b ? b.id : null, names: a ? [a.name, b.name] : null }; }
@@ -1392,6 +1467,7 @@
       }
     }
     animalTick(dt, night, now);
+    shipTick(dt, now);
     if (worldBorn != null) worldTrouble(dt, now);
     for (const t of trees) if (t.felled && now > t.regrowAt) {
       // las odrasta w pobliżu wyciętego drzewa
@@ -1952,7 +2028,17 @@
         break;
       }
       case 'sign': R(dark, x, y - 7, 1, 7); R(wood, x - 2, y - 7, 6, 2); R(wood, x + 4, y - 6, 1, 1); R('#d8c8a0', x - 1, y - 6, 4, 1); break;
+      case 'harbor': { // nabrzeże z dźwigiem, magazyn na lądzie
+        const wyy = (s.wy || SEA) * T - camY, dir = s.dir || 1, P = (c, dx, dy, w, h) => R(c, dir > 0 ? x + dx : x - dx - w + 1, dy, w, h);
+        for (let k = 0; k < 30; k++) { P(k % 4 ? wood : '#a07040', k, wyy - 3, 1, 2); if (k % 5 === 4) P(dark, k, wyy - 1, 1, 6); }
+        P('#7a5030', -14, y - 8, 11, 8); P(snow ? '#e8eef4' : '#a04a2a', -15, y - 9, 13, 1); P(snow ? '#e8eef4' : '#a04a2a', -14, y - 10, 11, 1); P('#3a2618', -10, y - 5, 3, 5);
+        P(dark, 8, wyy - 17, 1, 14); P(dark, 8, wyy - 17, 12, 1); P('#c8c0b0', 18, wyy - 16, 1, 6 + Math.round(Math.sin(t * 0.7) * 2)); P('#6a6a72', 17, wyy - 10 + Math.round(Math.sin(t * 0.7) * 2), 3, 1);
+        P('#8a5a32', 2, wyy - 5, 2, 2); P('#6a7a4a', 4, wyy - 5, 2, 2); P('#8a5a32', 3, wyy - 7, 2, 2); P('#9a9aa2', 23, wyy - 5, 2, 2);
+        if (powerOn()) P('#fff2c4', 29, wyy - 7, 1, 1), P(dark, 29, wyy - 6, 1, 3);
+        break;
+      }
       case 'pier': {
+        if (builds.some((b) => b.kind === 'harbor' && b.owner === s.owner && done(b))) break;   // pomost przebudowany na port
         const wyy = (s.wy || SEA) * T - camY, len = Math.round(18 * pr), dir = s.dir || 1;
         for (let k = 0; k < len; k++) { const px = x + dir * k; R(k % 3 ? wood : '#a07040', px, wyy - 2, 1, 1); if (k % 6 === 5) R(dark, px, wyy - 1, 1, 4); }
         break;
@@ -2507,7 +2593,8 @@
     const c = camps[0], k = Q.get('swieto') || 'dozynki', ad = people.filter((p) => !p.child);
     if (k === 'pogrzeb') funeral(c, ad[0], wrapC(c.col - 10));
     else if (k === 'pozar') { const u = c.huts.find((h) => h.progress >= 1); if (u) c.blaze = { col: u.col, hp: 1 }; }
-    else if (k === 'susza') weather.drought = nowS() + 86400; else planParty(c, k, ad.find((p) => p.sex === 'K'), ad.find((p) => p.sex === 'M'));
+    else if (k === 'susza') weather.drought = nowS() + 86400;
+    else if (k === 'port') { const sh = findShore(Number(Q.get('kamera') || c.col)); if (sh && seaRun(sh) >= 40) { c.shore = sh; builds.push({ kind: 'harbor', col: sh.land, owner: c.id, progress: 1, craft: true, dir: sh.dir, wy: sh.wy }); const hb = builds[builds.length - 1]; ships.push({ harbor: hb, x: wrapX(hb.col * T + 2 + hb.dir * 120), far: wrapX(hb.col * T + 2 + hb.dir * 600), dock: wrapX(hb.col * T + 2 + hb.dir * 40), dir: -hb.dir, phase: 'in', t: 0, steam: Q.get('parowiec') === '1' }); } } else planParty(c, k, ad.find((p) => p.sex === 'K'), ad.find((p) => p.sex === 'M'));
   }
   // nadrabianie czasu świata (po zamknięciu aplikacji albo uśpieniu komputera), krok 2 s
   const MAX_CATCH_S = 12 * 86400;
@@ -2812,6 +2899,7 @@
     drawBirds(camX, camY, t);
     for (const s of builds) drawBuild(s, camX, camY, t, campNight, dt);
     for (const c of camps) { drawFields(c, camX, camY, t); drawStock(c, camX, camY); for (const u of c.huts) { drawHut(u, camX, camY, campNight, t); drawSoot(u, camX, camY); } drawTotem(c, camX, camY); drawSnowman(c, camX, camY); drawFeast(c, camX, camY, t); if (c.fireLit) drawFire(c, camX, camY, t, campNight); drawBoat(c, camX, camY, t); }
+    drawShips(camX, camY, t);
     drawAnimals(camX, camY, t);
     for (const p of people) drawPerson(p, camX, camY, t);
     if (sel && !selDead && !sel.hidden) { // znacznik nad wybraną osobą
