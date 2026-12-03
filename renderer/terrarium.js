@@ -2010,7 +2010,10 @@
     SCALE = z; resize();
     camX = wrapX(cx - FX()); baseSm = sT - FY(0.56); camYOff = camYWant = wy - FY(0.5) - baseSm;
   }
-  function setZoom(z, smooth = true) {
+  // zmiana skali czyści płótna, więc robi się ją tylko tuż przed rysowaniem klatki (inaczej ekran mignąłby na czarno)
+  let zoomReq = null;
+  const setZoom = (z, smooth = true) => { zoomReq = [z, smooth]; };
+  function doZoom(z, smooth = true) {
     z = ZOOMS.includes(z) ? z : 3;
     while (!zoomFits(z) && z < 8) z = ZOOMS[ZOOMS.indexOf(z) + 1];
     if (zoomAnim && zoomAnim.then) zoomNow(zoomAnim.then);
@@ -2023,7 +2026,7 @@
     applyShift(0);
     if (window.terra && window.terra.zoomSaved) window.terra.zoomSaved(z);
   }
-  const zoomStep = (d) => { const cur = (zoomAnim && zoomAnim.then) || SCALE, z = ZOOMS[clamp(ZOOMS.indexOf(cur) + d, 0, ZOOMS.length - 1)]; if (z !== cur && zoomFits(z)) setZoom(z); };
+  const zoomStep = (d) => { const cur = (zoomReq && zoomReq[0]) || (zoomAnim && zoomAnim.then) || SCALE, z = ZOOMS[clamp(ZOOMS.indexOf(cur) + d, 0, ZOOMS.length - 1)]; if (z !== cur && zoomFits(z)) setZoom(z); };
   if (window.terra && window.terra.onZoom) window.terra.onZoom((m) => { if (m.set) setZoom(m.set); else zoomStep(m.step); });
   function autoCamera(dt) {
     const now = performance.now() / 1000;
@@ -2071,6 +2074,7 @@
       if (extra || zoomAnim) applyShift(extra);
       return;
     }
+    if (zoomReq) { const [z, sm] = zoomReq; zoomReq = null; doZoom(z, sm); }
     if (zoomAnim && performance.now() - zoomAnim.t0 >= ZOOM_MS) { const z = zoomAnim.then; zoomAnim = null; if (z) zoomNow(z); }
     lastDraw = now;
     const dt = step(now);
@@ -2166,7 +2170,7 @@
     document.getElementById('hud').innerHTML = `Terrarium · <span>${SEASONS[season]}</span>, rok ${Math.floor(wd / YEAR_DAYS) + 1} · <span>${eraName()}</span> · wiatr ${Math.round(weather.wind * 100)}%${precipAt(camX + VW / 2) > 0.1 ? (snowsAt(camX + VW / 2) ? ' · śnieg' : ' · deszcz') : ''} · zapasy: drewno ${sum('wood')}, jedzenie ${sum('food')}, kamień ${sum('stone')}, ruda ${sum('ore')}, metal ${sum('metal')}${sum('coal') ? ', węgiel ' + sum('coal') : ''}${sum('gold') ? ', złoto ' + sum('gold') : ''}${sum('crystal') ? ', kryształy ' + sum('crystal') : ''}${powerOn() ? ' · <span>prąd</span>' : ''}<br>w obozie ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} · mieszkańców: <span>${people.length}</span> (starszych: ${people.filter(isElder).length}, dzieci: ${people.filter((p) => p.child).length}) · osad: <span>${camps.filter((c) => c.settled && !c.abandoned).length}</span> · chat: <span>${camps.reduce((n, c) => n + c.huts.filter((u) => u.progress >= 1 && !u.ruin).length, 0)}</span> · grobów: <span>${camps.reduce((n, c) => n + c.graves, 0)}</span> · dzień <span>${Math.floor((nowS() - (worldBorn || nowS())) / 86400) + 1}</span><br><small>strzałki, kółko lub przeciąganie: kamera · kliknij mieszkańca: karta · Spacja: obóz · P: planetka</small>`;
   }
   document.querySelectorAll('#wbtn button').forEach((b) => b.addEventListener('click', () => window.terra && window.terra.widgetAction(b.dataset.a)));
-  if (!zoomFits(SCALE)) setZoom(SCALE, false);
+  if (!zoomFits(SCALE)) doZoom(SCALE, false);
   if (Q.has('zoomdo')) setTimeout(() => setZoom(Number(Q.get('zoomdo')), !Q.has('ostro')), 2500);   // test: zmiana przybliżenia w trakcie
   requestAnimationFrame(frame);
   window.__ter = { save: () => { saveWorld(); flushDb(); }, people, camps, builds, weather, spans, creek, dev, moments, moment, look: () => ({ season, yearPos, look }), setCam: (c) => { camX = wrapX(c * T - VW / 2); } };
