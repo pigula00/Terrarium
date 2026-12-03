@@ -209,8 +209,9 @@
     pier: { s: 1200, cost: { wood: 5 }, w: 0 },
     lookout: { s: 2400, cost: { wood: 10 }, w: 1 },
     statue: { s: 3000, cost: { stone: 8 }, w: 1 },
+    pen: { s: 1500, cost: { wood: 8 }, w: 2 },
   };
-  const CRAFT_NAME = { bench: 'ławkę', flowers: 'klomb z kwiatami', garden: 'ogródek warzywny', well: 'studnię', shed: 'drewutnię', fence: 'płot przy polach', scarecrow: 'stracha na wróble', sign: 'drogowskaz', pier: 'pomost', lookout: 'wieżę widokową', statue: 'pomnik' };
+  const CRAFT_NAME = { pen: 'zagrodę dla owiec i kur', bench: 'ławkę', flowers: 'klomb z kwiatami', garden: 'ogródek warzywny', well: 'studnię', shed: 'drewutnię', fence: 'płot przy polach', scarecrow: 'stracha na wróble', sign: 'drogowskaz', pier: 'pomost', lookout: 'wieżę widokową', statue: 'pomnik' };
 
   // ---------- rośliny ----------
   const trees = [];
@@ -677,6 +678,7 @@
       const col = freeSite(c, 1, 48, 140), hero = 'założycieli osady';
       if (col != null) opts.push(mk('statue', col, { honor: hero }));
     }
+    if (dev.farming && day > 4 && c.fields.length >= 2 && !has('pen').length) { const col = freeSite(c, 2, 48, 110); if (col != null) opts.push(mk('pen', col, { sheep: 3, hens: 4 })); }
     const ok = opts.filter((x) => spare(BUILD[x.kind].cost, x.kind === 'flowers' ? 0 : 8));
     return ok.length ? ok[rint(0, ok.length - 1)] : null;
   }
@@ -696,6 +698,8 @@
     }
     const gardens = buildsOf(c, 'garden').filter((x) => done(x) && !x.tender);
     if (gardens.length && season < 3 && r < 0.72) { const g = gardens[rint(0, gardens.length - 1)]; g.tender = p; p.job = g; p.state = 'garden'; routeTo(p, g.col * T + 1, 0, false); return true; }
+    const pen = buildsOf(c, 'pen').find((x) => done(x) && !x.who && x.sheep > 0);
+    if (pen && season !== 3 && r < 0.78) { pen.who = p; p.job = pen; p.state = 'herd'; routeTo(p, pen.col * T + 2, 0, false); return true; }
     const pier = buildsOf(c, 'pier').find((x) => done(x) && !x.who);
     if (pier && season !== 3 && r < 0.8) { pier.who = p; p.job = pier; p.state = 'rodfish'; routeTo(p, pier.col * T + 2, 0, false); return true; }
     if (r < 0.9 || elder) { // przy ognisku albo na ławce: siedzą i rozmawiają
@@ -815,6 +819,7 @@
     else if (s === 'rodfish') { p.state = 'rodfishing'; p.timer = 300 + rnd() * 400; if (p.job) p.face = p.job.dir || 1; }
     else if (s === 'sit') { p.state = 'sitting'; p.face = Math.sign(dWrap(p.x, c.col * T)) || 1; }
     else if (s === 'stroll') { p.state = 'looking'; }
+    else if (s === 'herd') { if (p.job && p.job.who === p) { p.state = 'herding'; p.timer = 400 + rnd() * 400; } else p.state = 'idle'; }
     else if (s === 'sow') { p.state = 'sowing'; p.timer = 90 + rnd() * 60; }
     else if (s === 'harvest') { p.state = 'harvesting'; p.timer = 90 + rnd() * 60; }
     else if (s === 'fish') { // wypływa łodzią
@@ -880,6 +885,12 @@
     }
     if (p.state === 'gardening' && p.timer <= 0) { if (p.job) p.job.tender = null; p.job = null; if (rnd() < 0.5 && c.stock.food < 40 + residents(c).length * 3) { p.carry = 'food'; p.state = 'carry'; home(); } else p.state = 'idle'; }
     if (p.state === 'rodfishing' && p.timer <= 0) { if (p.job) p.job.who = null; p.job = null; if (rnd() < 0.6 && c.stock.food < 40 + residents(c).length * 3) { bump(p, 'fish'); p.carry = 'food'; p.state = 'carry'; home(); } else p.state = 'idle'; }
+    if (p.state === 'herding') { // pasie owce: prowadzi stado po łące, wraca z mlekiem
+      const pen = p.job;
+      if (!pen || pen.who !== p || !builds.includes(pen)) { p.job = null; p.state = 'idle'; }
+      else if (p.timer <= 0) { pen.who = null; p.job = null; if (rnd() < 0.6 && c.stock.food < 40 + residents(c).length * 3) { p.carry = 'food'; p.state = 'carry'; home(); } else p.state = 'idle'; }
+      else if (rnd() < dt / 40) { let col = wrapC(pen.col + rint(-28, 28)); if (isWet(col)) col = pen.col; routeTo(p, col * T + 2, 0, false); }
+    }
     if (p.state === 'looking') { if (Math.floor(p.timer / 6) % 2) p.face = -Math.abs(p.face || 1); else p.face = Math.abs(p.face || 1); if (p.timer <= 0) p.state = 'idle'; }
     if (p.state === 'sitting' && p.timer <= 0) p.state = 'idle';
     if (p.state === 'visiting' && p.timer <= 0) { p.state = 'wander'; p.timer = 0; home(); }
@@ -1088,6 +1099,102 @@
     console.log('KONIEC', how, 'dzien', days, 'ludzi', people.length, 'urodzonych', bornCount);
   }
 
+  // ---------- zwierzęta: dzikie według krainy, stado w zagrodzie, wilki nocą ----------
+  // (dzikich nie zapisujemy: rodzą się na nowo z krainy; liczba owiec i kur jest zapisana w zagrodzie)
+  const animals = [];
+  const ANI = { rabbit: { sp: 5, run: 15 }, deer: { sp: 3, run: 13 }, goat: { sp: 2.5, run: 8, climb: true }, sheep: { sp: 2 }, hen: { sp: 1.5 }, dog: { sp: 5 }, wolf: { sp: 5, run: 11 } };
+  let wildDone = false, penAcc = 99;
+  function spawnWild() {
+    const wild = () => animals.filter((a) => !a.pen && a.kind !== 'wolf').length;
+    for (let k = 0; k < 600 && wild() < 70; k++) {
+      const col = rint(0, TW - 1), b = biomeOf[col], kind = b === B.LAKA ? 'rabbit' : b === B.LAS ? 'deer' : b === B.GORY ? 'goat' : null;
+      if (!kind || isWet(col) || camps.some((c) => Math.abs(dWrap(c.col * T, col * T)) < 40 * T)) continue;
+      for (let i = kind === 'rabbit' ? rint(1, 3) : rint(2, 4); i > 0; i--) {
+        const cc = wrapC(col + rint(-4, 4)); if (isWet(cc)) continue;
+        animals.push({ kind, x: cc * T + rint(0, 3), y: groundY(cc), home: col, face: rnd() < 0.5 ? -1 : 1, tx: null, timer: rnd() * 30, frame: 0, flee: 0, id: rnd() });
+      }
+    }
+  }
+  function syncPens(now) { // owce, kury i pies przy każdej zagrodzie
+    for (let i = animals.length - 1; i >= 0; i--) if (animals[i].pen && !builds.includes(animals[i].pen)) animals.splice(i, 1);
+    for (const s of builds) {
+      if (s.kind !== 'pen' || !done(s)) continue;
+      if (!s.announced) { s.announced = true; moment('Za osadą stanęła zagroda. Pasą się w niej pierwsze owce, a obok grzebią kury.', s.col); }
+      if (season === 0 && rnd() < 0.02) { if (s.sheep < 6) s.sheep++; if (s.hens < 6) s.hens++; }   // wiosną rodzą się jagnięta i kurczęta
+      for (const [kind, n] of [['sheep', s.sheep || 0], ['hen', s.hens || 0], ['dog', s.dog ? 1 : 0]]) {
+        const have = animals.filter((a) => a.pen === s && a.kind === kind);
+        for (let i = have.length; i < n; i++) animals.push({ kind, pen: s, x: s.col * T + 2 + rint(-6, 6), y: groundY(s.col), face: 1, tx: null, timer: rnd() * 10, frame: 0, flee: 0, id: rnd() });
+        for (let i = n; i < have.length; i++) animals.splice(animals.indexOf(have[i]), 1);
+      }
+    }
+  }
+  function aniTarget(a, night) {
+    if (a.pen) {
+      const s = a.pen, sh = s.who && s.who.state === 'herding' ? s.who : null;
+      if (a.kind === 'hen') return night ? (s.col + 3) * T + 2 : s.col * T + 2 + rint(-40, 40);
+      if (a.kind === 'dog') return sh && !night ? sh.x + rint(-10, 10) : s.col * T + 2 + rint(-12, 12);
+      return sh && !night && a.kind === 'sheep' ? sh.x + rint(-14, 14) : s.col * T + 2 + rint(-7, 7);
+    }
+    const R = a.kind === 'rabbit' ? 25 : a.kind === 'goat' ? 30 : 40;
+    return (a.home + rint(-R, R)) * T + rint(0, 3);
+  }
+  function animalTick(dt, night, now) {
+    if (!wildDone) { wildDone = true; spawnWild(); }
+    penAcc += dt; if (penAcc > 30) { penAcc = 0; syncPens(now); }
+    // wilki: nocą (zwłaszcza zimą) podchodzą pod zagrodę; pies je przepędza
+    if (night && !animals.some((a) => a.kind === 'wolf') && rnd() < dt / (86400 * (season === 3 ? 1.2 : 4) / (hardWinter ? 2 : 1))) {
+      const pens = builds.filter((x) => x.kind === 'pen' && done(x));
+      if (pens.length) {
+        const pen = pens[rint(0, pens.length - 1)], side = rnd() < 0.5 ? -1 : 1;
+        for (let i = rint(1, 3); i > 0; i--) animals.push({ kind: 'wolf', pen: null, target: pen, side, x: wrapX((pen.col + side * rint(70, 90)) * T + i * 7), y: 0, face: -side, tx: null, timer: 0, frame: 0, flee: 0, phase: 'come', id: rnd() });
+        for (const a of animals) if (a.kind === 'wolf') a.y = groundY(Math.floor(a.x / T));
+      }
+    }
+    for (let i = animals.length - 1; i >= 0; i--) {
+      const a = animals[i], S = ANI[a.kind];
+      a.timer -= dt; if (a.bark > 0) a.bark -= dt;
+      let sp = 0, dir = 0;
+      if (a.kind === 'wolf') {
+        const pen = a.target, d = pen ? dWrap(a.x, pen.col * T + 2 + a.side * 14) : 0;
+        if (a.phase === 'come' && (!night || !pen || !builds.includes(pen))) a.phase = 'leave';
+        if (a.phase === 'come') { if (Math.abs(d) < 2) { a.phase = 'howl'; a.timer = 40 + rnd() * 40; } else { sp = S.sp; dir = Math.sign(d); } }
+        else if (a.phase === 'howl') {
+          a.face = Math.sign(dWrap(a.x, pen.col * T)) || 1;
+          const dog = animals.find((q) => q.kind === 'dog' && q.pen === pen);
+          if (dog) { dog.bark = 30; dog.tx = wrapX(pen.col * T + a.side * 10); a.phase = 'leave'; if (!dev.pies) { dev.pies = now; rec('event', { text: 'Pies pasterski przepędził wilki spod zagrody.' }); } }
+          else if (a.timer <= 0) {
+            a.phase = 'leave';
+            if (pen.sheep > 1 && rnd() < 0.5 && !animals.some((q) => q.kind === 'wolf' && q.prey)) {
+              pen.sheep--; a.prey = true;
+              const txt = 'Nocą pod zagrodę podeszły wilki i porwały owcę. Pasterze postanowili sprawić sobie psa.';
+              if (!dev.wilki) { dev.wilki = now; moment(txt, pen.col); } rec('event', { text: txt });
+              pen.dog = true;
+            }
+          }
+        }
+        if (a.phase === 'leave') { sp = S.run; dir = a.side; a.gone = (a.gone || 0) + dt; if (a.gone > 140) { animals.splice(i, 1); continue; } }
+      } else {
+        if (!a.pen && a.flee <= 0 && (a.chk = (a.chk || 0) - dt) <= 0) { // dzikie uciekają przed ludźmi
+          a.chk = 2;
+          const q = people.find((q) => !q.hidden && Math.abs(dWrap(q.x, a.x)) < (a.kind === 'rabbit' ? 18 : 30) && Math.abs(q.y - a.y) < 14);
+          if (q) { a.flee = 5 + rnd() * 3; a.face = Math.sign(dWrap(q.x, a.x)) || 1; a.tx = null; }
+        }
+        if (a.flee > 0) { a.flee -= dt; sp = S.run || S.sp * 2; dir = a.face; }
+        else if (a.tx != null) { const d = dWrap(a.x, a.tx); if (Math.abs(d) < 1) { a.tx = null; a.timer = (a.pen ? 4 : 6) + rnd() * 25; } else { sp = S.sp * (a.kind === 'dog' && Math.abs(d) > 20 ? 2 : 1); dir = Math.sign(d); } }
+        else if (a.timer <= 0) a.tx = wrapX(aniTarget(a, night));
+      }
+      if (sp) {
+        const nx = wrapX(a.x + dir * sp * dt), nc = Math.floor(nx / T), ny = groundY(nc);
+        if (nc !== Math.floor(a.x / T) && (isWet(nc) || (!S.climb && Math.abs(ny - a.y) > 2 * T + 1))) { // woda albo urwisko: zawraca
+          a.tx = null; a.flee = 0; a.timer = 2 + rnd() * 5; a.face = -dir;
+          if (a.kind === 'wolf') { a.side = -a.side; if (a.phase === 'come') a.phase = 'leave'; }
+        } else { a.x = nx; a.y = ny; a.face = dir; }
+        a.frame += dt * 4 / TIME_SCALE;
+      }
+    }
+  }
+  let hardWinter = false;
+
   let seedAcc = 0, pathAcc = 0;
   function simulate(dt) {
     if (worldOver) return;
@@ -1109,11 +1216,12 @@
         }
       } else if (p.state === 'rest' || p.state === 'home') p.state = 'idle';
       if (!move(p, dt)) {
-        if (['chop', 'gather', 'dig', 'build', 'carry', 'home', 'migrate', 'visit', 'sow', 'harvest', 'fish', 'smelt', 'craft', 'garden', 'rodfish', 'sit', 'stroll'].includes(p.state) || ((p.state === 'wander' || p.state === 'play') && p.timer <= 0)) arrive(p);
+        if (['chop', 'gather', 'dig', 'build', 'carry', 'home', 'migrate', 'visit', 'sow', 'harvest', 'fish', 'smelt', 'craft', 'garden', 'rodfish', 'sit', 'stroll', 'herd'].includes(p.state) || ((p.state === 'wander' || p.state === 'play') && p.timer <= 0)) arrive(p);
         else if (p.state === 'idle') pickJob(p);
         workTick(p, dt);
       }
     }
+    animalTick(dt, night, now);
     for (const t of trees) if (t.felled && now > t.regrowAt) {
       // las odrasta w pobliżu wyciętego drzewa
       trees.splice(trees.indexOf(t), 1);
@@ -1680,11 +1788,108 @@
         R('#c03a2a', x + 1, y - 29 + (Math.sin(t * 3) > 0 ? 0 : 1), 3, 1); R(dark, x, y - 29, 1, 4);
         break;
       }
+      case 'pen': {
+        R('#c8a860', x - 8, y - 1, 17, 1);
+        for (let k = -9; k <= 9; k += 3) R(dark, x + k, y - 5, 1, 5);
+        R(wood, x - 9, y - 4, 19, 1); R(wood, x - 9, y - 2, 19, 1);
+        R('#7a4e2c', x + 11, y - 5, 5, 5); R(snow ? '#e8eef4' : '#a04a2a', x + 10, y - 6, 7, 1); R(snow ? '#e8eef4' : '#a04a2a', x + 11, y - 7, 5, 1); R('#2a1a10', x + 13, y - 2, 1, 2);
+        R('#d8c070', x - 13, y - 3, 3, 3); R('#e8d080', x - 12, y - 4, 1, 1);
+        break;
+      }
       case 'statue': {
         R('#7a7a82', x - 3, y - 3, 7, 3); R('#8a8a92', x - 2, y - 4, 5, 1);
         R('#a8a8b0', x - 1, y - 11, 3, 7); R('#b8b8c0', x - 1, y - 13, 3, 2); R('#a8a8b0', x + 2, y - 10, 1, 3);
         break;
       }
+    }
+  }
+  function drawAnimals(camX, camY, t) {
+    const h = solar(H0), night = h >= 21 || h < 5.5, snow = look.snow > 0.5;
+    for (const a of animals) {
+      const x = Math.round(sxOf(a.x, camX)), y = Math.round(a.y - camY);
+      if (x < -12 || x > VW + 12) continue;
+      const f = a.face < 0 ? -1 : 1, moving = a.tx != null || a.flee > 0 || (a.kind === 'wolf' && a.phase !== 'howl'), st = moving ? Math.floor(a.frame * 2) % 2 : 0;
+      const P = (c, dx, dy, w = 1, hh = 1) => { ctx.fillStyle = c; ctx.fillRect(f > 0 ? x + dx : x - dx - w + 1, y + dy, w, hh); };
+      const graze = !moving && Math.sin(t * 0.6 + a.id * 40) > 0.1;
+      const legs = (c, xs, hgt) => { for (const lx of xs) P(c, lx + (st && xs.indexOf(lx) % 2 ? 1 : 0), -hgt, 1, hgt); };
+      switch (a.kind) {
+        case 'rabbit': {
+          if (night && a.flee <= 0) break;   // nocą w norach
+          const c = snow ? '#e4e4ea' : '#9a8068', hop = a.flee > 0 ? st : 0;
+          P(c, -1, -2 - hop, 3, 2); P(c, 1, -3 - hop, 2, 1); P(c, 2, -5 - hop, 1, 2); P('#f4f4f4', -2, -2 - hop); P('#1a1a1a', 2, -3 - hop);
+          break;
+        }
+        case 'deer': {
+          const c = '#8a5a34', ant = '#d8c8a0';
+          if (night && !moving) { P(c, -3, -3, 6, 3); P(c, 3, -5, 2, 2); P('#1a1a1a', 4, -5); if (a.id < 0.4) { P(ant, 3, -7, 1, 2); P(ant, 5, -7, 1, 2); } break; }
+          legs(c, [-3, -2, 1, 2], 3); P(c, -3, -6, 6, 3); P('#c8a070', -2, -4, 4, 1); P('#f0f0f0', -4, -6);
+          if (graze) { P(c, 3, -5, 1, 2); P(c, 3, -3, 3, 2); P('#1a1a1a', 4, -3); }
+          else { P(c, 2, -8, 2, 2); P(c, 3, -9, 3, 2); P('#1a1a1a', 4, -9); if (a.id < 0.4) { P(ant, 3, -11, 1, 2); P(ant, 5, -11, 1, 2); P(ant, 2, -12); P(ant, 6, -12); } }
+          break;
+        }
+        case 'goat': {
+          const c = a.id < 0.5 ? '#dcd8d0' : '#7a6e62', hn = '#4a4038';
+          legs(c, [-2, -1, 1, 2], 2); P(c, -2, -5, 5, 3);
+          if (graze) { P(c, 3, -3, 2, 2); P(hn, 3, -4); }
+          else { P(c, 3, -7, 2, 2); P(hn, 3, -9, 1, 2); P(hn, 2, -9); P(c, 4, -5); }
+          break;
+        }
+        case 'sheep': {
+          const c = '#ecebe2', hd = '#3a3430';
+          legs(hd, [-2, -1, 1, 2], 2); P(c, -3, -6, 6, 4); P('#d8d6cc', -3, -3, 6, 1); P(c, -2, -7, 4, 1);
+          if (graze) P(hd, 3, -4, 2, 2); else { P(hd, 3, -6, 2, 2); P(hd, 2, -6); }
+          break;
+        }
+        case 'hen': {
+          if (night) break;   // nocą w kurniku
+          const c = a.id < 0.5 ? '#f4f0e8' : '#b06a30', peck = !moving && Math.sin(t * 3 + a.id * 50) > 0.3 ? 2 : 0;
+          P('#e8a030', -1, -1, 1, 1); P('#e8a030', 1, -1, 1, 1); P(c, -1, -3, 3, 2); P(c, -2, -4);
+          P(c, 1, -4 + peck); P('#d02a2a', 1, -5 + peck); P('#e8a030', 2, -4 + peck);
+          break;
+        }
+        case 'dog': {
+          const c = '#7a5a3a';
+          legs(c, [-2, 1], 2); P(c, -2, -4, 5, 2); P(c, 3, -6, 2, 2); P('#4a3424', 3, -7); P(c, -3, -6, 1, 2); P('#1a1a1a', 4, -6);
+          if (a.bark > 0 && Math.floor(t * 4) % 2) { P('rgba(255,255,255,0.8)', 6, -8); P('rgba(255,255,255,0.8)', 7, -9); }
+          break;
+        }
+        case 'wolf': {
+          const c = '#6a6a74', howl = a.phase === 'howl';
+          legs(c, [-3, -2, 1, 2], 3); P(c, -3, -5, 6, 2); P('#8a8a92', -2, -4, 4, 1); P(c, -5, -4, 2, 1);
+          if (howl && Math.sin(t * 0.8 + a.id * 9) > 0) { P(c, 3, -8, 2, 2); P(c, 4, -10, 1, 2); P(c, 2, -9); if (Math.floor(t * 2) % 2) P('rgba(220,220,240,0.5)', 5, -13); }
+          else { P(c, 3, -6, 3, 2); P(c, 3, -7); P(night ? '#f0e060' : '#1a1a1a', 4, -6); if (a.prey) P('#ecebe2', 5, -5, 3, 2); }
+          break;
+        }
+      }
+    }
+  }
+  function drawBirds(camX, camY, t) { // klucze ptaków na niebie (jesienią więcej, zimą prawie wcale)
+    const h = solar(H0); if (h < 6.5 || h > 19.5 || endState) return;
+    const n = season === 3 ? 1 : season === 2 ? 4 : 3;
+    for (let k = 0; k < n; k++) {
+      const dir = k % 2 ? 1 : -1, bx = wrapX(hash(k, 77) * WPX + dir * t * (7 + k * 2)), cx = sxOf(bx, camX);
+      if (cx < -40 || cx > VW + 40) continue;
+      const col = wrapC(Math.floor(bx / T)), cy = Math.min(surf[col], SEA) * T - camY - 55 - 18 * k + Math.sin(t * 0.25 + k) * 6;
+      const m = season === 2 ? 9 : 5;
+      ctx.fillStyle = 'rgba(30,30,38,0.75)';
+      for (let i = 0; i < m; i++) {
+        const o = i - (m - 1) / 2, x = Math.round(cx - dir * Math.abs(o) * 5 + o * 0.5), y = Math.round(cy + Math.abs(o) * 2 + o * 1.2), up = Math.floor(t * 5 + i * 1.7) % 2;
+        if (up) { ctx.fillRect(x - 1, y - 1, 1, 1); ctx.fillRect(x, y, 1, 1); ctx.fillRect(x + 1, y - 1, 1, 1); } else { ctx.fillRect(x - 1, y, 3, 1); }
+      }
+    }
+  }
+  function drawFish(camX, camY, t) { // ryby wyskakujące z wody
+    if (season === 3) return;
+    for (let i = 0; i < 4; i++) {
+      const per = 6 + i * 1.3, u0 = t / per + i * 0.37, cyc = Math.floor(u0), ph = u0 - cyc;
+      if (ph > 0.14) continue;
+      const col = wrapC(Math.floor((camX + hash(i, cyc) * VW) / T));
+      if (!isWet(col)) continue;
+      let row = -1; for (let y = 0; y < TH; y++) if (tile[y * TW + col] === WATER) { row = y; break; }
+      if (row < 0) continue;
+      const u = ph / 0.14, dir = hash(cyc, i) < 0.5 ? -1 : 1, x = Math.round(sxOf(col * T + 2, camX) + (u - 0.5) * 8 * dir), wy = row * T - camY, y = Math.round(wy - Math.sin(u * Math.PI) * 7);
+      ctx.fillStyle = '#c4d4e0'; ctx.fillRect(x - 1, y, 2, 1); ctx.fillStyle = '#8aa0b4'; ctx.fillRect(x - 1 - dir, y + (u < 0.5 ? 1 : -1), 1, 1);
+      if (u < 0.15 || u > 0.85) { ctx.fillStyle = 'rgba(235,245,255,0.8)'; ctx.fillRect(x - 2, wy - 1, 1, 1); ctx.fillRect(x + 2, wy - 1, 1, 1); ctx.fillRect(x, wy - 2, 1, 1); }
     }
   }
   function drawBuild(s, camX, camY, t, night, dt) {
@@ -1879,6 +2084,7 @@
       ctx.fillStyle = '#6a4a2a'; for (let k = 1; k <= 5; k++) ctx.fillRect(x + p.face * (1 + k), y - H + 3 - k, 1, 1);
       ctx.fillStyle = 'rgba(230,230,230,0.6)'; const ly = y - H - 2, bob = Math.sin(t * 2 + p.id) > 0.85 ? 1 : 0; ctx.fillRect(x + p.face * 7, ly, 1, 8 + bob); ctx.fillStyle = '#e04a3a'; ctx.fillRect(x + p.face * 7, ly + 8 + bob, 1, 1);
     }
+    if (p.state === 'herding' || p.state === 'herd') { ctx.fillStyle = '#7a5a3a'; ctx.fillRect(x + p.face * 2, y - H - 1, 1, H + 1); ctx.fillRect(x + p.face * 3, y - H - 1, 1, 1); }   // kij pasterski
     ctx.fillStyle = p.skin; ctx.fillRect(x + p.face * 2, y - H + 3 - (swing ? 1 : 0), 1, 1);
     if (p.state === 'chopping' || p.state === 'digging' || p.state === 'building' || p.state === 'crafting') { ctx.fillStyle = '#9a9aa2'; ctx.fillRect(x + p.face * (swing ? 3 : 2), y - H + (swing ? 0 : 2), 1, 2); }
     if (p.carry === 'wood') { ctx.fillStyle = '#8a5a32'; ctx.fillRect(x - 2, y - H - 1, 5, 1); }
@@ -2052,7 +2258,7 @@
   if (saved) setTimeout(() => {
     const away = Q.has('nieobecnosc') ? Number(Q.get('nieobecnosc')) * 3600 : Math.min(MAX_CATCH_S, Math.max(0, (Date.now() - (saved.real || Date.now())) / 1000 * TIME_SCALE));   // test: godziny świata
     catchUp(away);
-    if (Q.has('nieobecnosc')) { console.log('STAN', stan()); console.log('RZEMIOSLO', builds.filter((x) => x.craft).map((x) => x.kind + (x.progress < 1 ? '(' + Math.round(x.progress * 100) + '%)' : '')).join(' '), 'STANY', JSON.stringify(people.reduce((m, p) => { m[p.state] = (m[p.state] || 0) + 1; return m; }, {}))); }
+    if (Q.has('nieobecnosc')) { console.log('STAN', stan()); console.log('RZEMIOSLO', builds.filter((x) => x.craft).map((x) => x.kind + (x.progress < 1 ? '(' + Math.round(x.progress * 100) + '%)' : '')).join(' '), 'STANY', JSON.stringify(people.reduce((m, p) => { m[p.state] = (m[p.state] || 0) + 1; return m; }, {})), 'ZWIERZETA', JSON.stringify(animals.reduce((m, a) => { m[a.kind] = (m[a.kind] || 0) + 1; return m; }, {})), 'ZAGRODY', builds.filter((x) => x.kind === 'pen').map((x) => x.sheep + '/' + x.hens + (x.dog ? 'P' : '')).join(' '), 'WILKI', dev.wilki ? 1 : 0); }
     last = performance.now();
   }, 400);
   updateSeason(nowS());
@@ -2092,7 +2298,7 @@
   // ---------- karta mieszkańca (kliknięcie w postać) ----------
   const cardEl = document.getElementById('card');
   let sel = null, selDead = null, cardOpen = false, cardMore = false, cardUntil = 0, lifeData = null;
-  const STATE_TXT = { chopping: 'rąbie drzewo', chop: 'idzie po drewno', digging: 'kopie', dig: 'schodzi do kopalni', building: 'buduje', build: 'idzie na budowę', picking: 'zbiera jagody', gather: 'idzie po jagody', sowing: 'sieje zboże', sow: 'idzie w pole', harvesting: 'zbiera plony', harvest: 'idzie na żniwa', fishing: 'łowi ryby', fish: 'idzie do łodzi', smelting: 'wytapia metal', smelt: 'idzie do kuźni', rest: 'odpoczywa przy ognisku', home: 'wraca do domu', play: 'bawi się', migrate: 'wędruje', visit: 'idzie w odwiedziny', visiting: 'jest w odwiedzinach', carry: 'niesie zapasy do osady', wander: 'spaceruje', idle: 'zastanawia się, co robić', craft: 'idzie coś zbudować', crafting: 'buduje', garden: 'idzie do ogródka', gardening: 'pracuje w ogródku', rodfish: 'idzie na pomost', rodfishing: 'łowi ryby z pomostu', sit: 'idzie posiedzieć przy ognisku', sitting: 'siedzi i rozmawia', stroll: 'idzie na spacer', looking: 'podziwia okolicę' };
+  const STATE_TXT = { chopping: 'rąbie drzewo', chop: 'idzie po drewno', digging: 'kopie', dig: 'schodzi do kopalni', building: 'buduje', build: 'idzie na budowę', picking: 'zbiera jagody', gather: 'idzie po jagody', sowing: 'sieje zboże', sow: 'idzie w pole', harvesting: 'zbiera plony', harvest: 'idzie na żniwa', fishing: 'łowi ryby', fish: 'idzie do łodzi', smelting: 'wytapia metal', smelt: 'idzie do kuźni', rest: 'odpoczywa przy ognisku', home: 'wraca do domu', play: 'bawi się', migrate: 'wędruje', visit: 'idzie w odwiedziny', visiting: 'jest w odwiedzinach', carry: 'niesie zapasy do osady', wander: 'spaceruje', idle: 'zastanawia się, co robić', craft: 'idzie coś zbudować', crafting: 'buduje', garden: 'idzie do ogródka', gardening: 'pracuje w ogródku', rodfish: 'idzie na pomost', rodfishing: 'łowi ryby z pomostu', sit: 'idzie posiedzieć przy ognisku', sitting: 'siedzi i rozmawia', stroll: 'idzie na spacer', looking: 'podziwia okolicę', herd: 'idzie do zagrody', herding: 'pasie owce' };
   const CARRY_TXT = { wood: 'drewno', food: 'jedzenie', stone: 'kamień', ore: 'rudę', metal: 'metal' };
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
   const dayOf = (t) => Math.floor((t - (worldBorn || 0)) / 86400) + 1;
@@ -2325,12 +2531,15 @@
     drawSky(camX, camY, t);
     blitWrapped(tileCv, WPX, 1, camX, camY);
     drawWater(camX, camY, t);
+    drawFish(camX, camY, t);
     drawCreek(camX, camY, t);
     const campSol = solar(H0), campNight = campSol >= 19.5 || campSol < 6;
     drawWires(camX, camY);
     drawSkyThings(camX, camY, t);
+    drawBirds(camX, camY, t);
     for (const s of builds) drawBuild(s, camX, camY, t, campNight, dt);
     for (const c of camps) { drawFields(c, camX, camY, t); drawStock(c, camX, camY); for (const u of c.huts) drawHut(u, camX, camY, campNight, t); drawTotem(c, camX, camY); drawSnowman(c, camX, camY); if (c.fireLit) drawFire(c, camX, camY, t, campNight); drawBoat(c, camX, camY, t); }
+    drawAnimals(camX, camY, t);
     for (const p of people) drawPerson(p, camX, camY, t);
     if (sel && !selDead && !sel.hidden) { // znacznik nad wybraną osobą
       const x = Math.round(sxOf(sel.x, camX)), y = Math.round(sel.y - camY) - (sel.child ? 9 : 11) - (Math.floor(t * 2) % 2);
