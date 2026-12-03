@@ -692,9 +692,13 @@
       if (nw) { pay(c, BUILD[nw.kind].cost); builds.push(nw); nw.who = p; p.job = nw; p.state = 'craft'; routeTo(p, craftSpot(nw), 0, false); return true; }
     }
     // zapasy na zapas: drewno na zimę, jagody
-    if (!elder && r < 0.6 && c.stock.wood < 30 + n * 2) {
+    if (!elder && r < 0.6 && c.stock.wood < 30 + n * 2 + (hardWinter ? 25 : 0)) {
       const live = trees.filter((t) => t.hp > 0).map((t) => ({ t, d: Math.abs(dWrap(p.x, t.col * T)) })).filter((x) => x.d < 120 * T).sort((a, b) => a.d - b.d);
       if (live.length) { const t = live[rint(0, Math.min(3, live.length - 1))].t; p.job = t; p.state = 'chop'; routeTo(p, t.col * T - 3 * Math.sign(dWrap(p.x, t.col * T) || 1), 0, false); return true; }
+    }
+    if (!elder && drought() && r < 0.7) {
+      const fl = c.fields.find((x) => x.planted && (x.g || 0) < 1 && !(x.wet > nowS()) && !people.some((q) => q.wjob && q.wjob.fl === x && WATER_ST.includes(q.state)));
+      if (fl) { goFetch(p, c, { x: fl.col * T + 2, fl }); return true; }
     }
     const gardens = buildsOf(c, 'garden').filter((x) => done(x) && !x.tender);
     if (gardens.length && season < 3 && r < 0.72) { const g = gardens[rint(0, gardens.length - 1)]; g.tender = p; p.job = g; p.state = 'garden'; routeTo(p, g.col * T + 1, 0, false); return true; }
@@ -789,6 +793,7 @@
     };
     if (pref && J[pref](true, 0)) return;
     for (const k of ['build', 'farm', 'fish', 'food', 'wood', 'smelt', 'dig']) if (J[k](false, r)) return;
+    if (!elder && rnd() < 0.2 && startTrade(p, c)) return;
     // odwiedziny w sąsiedniej osadzie
     const others = camps.filter((o) => o !== c && o.settled && !o.abandoned && Math.abs(dWrap(c.col * T, o.col * T)) < 260 * T);
     if (others.length && r < 0.47 && rnd() < 0.15) {
@@ -824,6 +829,9 @@
     else if (s === 'sit') { p.state = 'sitting'; p.face = Math.sign(dWrap(p.x, c.col * T)) || 1; }
     else if (s === 'stroll') { p.state = 'looking'; }
     else if (s === 'dance') { p.state = 'dancing'; }
+    else if (s === 'trade') tradeArrive(p, c);
+    else if (s === 'fetch') { p.water = true; p.state = 'tohut'; if (p.wjob) routeTo(p, p.wjob.x + (p.wjob.fire ? rint(-9, 9) : rint(-3, 3)), 0, false); }
+    else if (s === 'tohut') { p.state = 'pour'; p.timer = 5 + rnd() * 3; if (p.wjob) p.face = Math.sign(dWrap(p.x, p.wjob.x)) || 1; }
     else if (s === 'mourn') { p.state = 'mourning'; p.timer = 200 + rnd() * 200; if (c.funeral) p.face = Math.sign(dWrap(p.x, c.funeral.col * T + 2)) || 1; }
     else if (s === 'herd') { if (p.job && p.job.who === p) { p.state = 'herding'; p.timer = 400 + rnd() * 400; } else p.state = 'idle'; }
     else if (s === 'sow') { p.state = 'sowing'; p.timer = 90 + rnd() * 60; }
@@ -893,6 +901,11 @@
     if (p.state === 'rodfishing' && p.timer <= 0) { if (p.job) p.job.who = null; p.job = null; if (rnd() < 0.6 && c.stock.food < 40 + residents(c).length * 3) { bump(p, 'fish'); p.carry = 'food'; p.state = 'carry'; home(); } else p.state = 'idle'; }
     if (p.state === 'dancing' && rnd() < dt / 3) p.face = -(p.face || 1);
     if (p.state === 'mourning' && p.timer <= 0) p.state = 'idle';
+    if (p.state === 'pour' && p.timer <= 0) { // woda wylana: na ogień albo na pole
+      const w = p.wjob; p.water = false;
+      if (w && w.fire && c.blaze) { c.blaze.hp -= 0.012; goFetch(p, c, w); }
+      else { if (w && w.fl) w.fl.wet = nowS() + 4 * 3600; p.wjob = null; p.state = 'idle'; }
+    }
     if (p.state === 'herding') { // pasie owce: prowadzi stado po łące, wraca z mlekiem
       const pen = p.job;
       if (!pen || pen.who !== p || !builds.includes(pen)) { p.job = null; p.state = 'idle'; }
@@ -1112,7 +1125,7 @@
   // (dzikich nie zapisujemy: rodzą się na nowo z krainy; liczba owiec i kur jest zapisana w zagrodzie)
   const animals = [];
   const ANI = { rabbit: { sp: 5, run: 15 }, deer: { sp: 3, run: 13 }, goat: { sp: 2.5, run: 8, climb: true }, sheep: { sp: 2 }, hen: { sp: 1.5 }, dog: { sp: 5 }, wolf: { sp: 5, run: 11 } };
-  let wildDone = false, penAcc = 99;
+  let wildDone = false, penAcc = 99, wolfVisits = 0;
   function spawnWild() {
     const wild = () => animals.filter((a) => !a.pen && a.kind !== 'wolf').length;
     for (let k = 0; k < 600 && wild() < 70; k++) {
@@ -1154,7 +1167,7 @@
     if (night && !animals.some((a) => a.kind === 'wolf') && rnd() < dt / (86400 * (season === 3 ? 1.2 : 4) / (hardWinter ? 2 : 1))) {
       const pens = builds.filter((x) => x.kind === 'pen' && done(x));
       if (pens.length) {
-        const pen = pens[rint(0, pens.length - 1)], side = rnd() < 0.5 ? -1 : 1;
+        const pen = pens[rint(0, pens.length - 1)], side = rnd() < 0.5 ? -1 : 1; wolfVisits++;
         for (let i = rint(1, 3); i > 0; i--) animals.push({ kind: 'wolf', pen: null, target: pen, side, x: wrapX((pen.col + side * rint(70, 90)) * T + i * 7), y: 0, face: -side, tx: null, timer: 0, frame: 0, flee: 0, phase: 'come', id: rnd() });
         for (const a of animals) if (a.kind === 'wolf') a.y = groundY(Math.floor(a.x / T));
       }
@@ -1231,6 +1244,108 @@
     for (const q of rest) kin.add(q.id);
     c.funeral = { col, until: nowS() + 5 * 3600, kin: [...kin].filter((x) => x != null), name: p.name, id: p.id };
   }
+  // ---------- handel: wóz z nadwyżką jedzie do osady, której tego brakuje, i wraca z czymś innym ----------
+  const GOODS = { food: 'jedzeniem', wood: 'drewnem', stone: 'kamieniem', metal: 'metalem', coal: 'węglem', ore: 'rudą' };
+  function tradeGood(from, to) {
+    let best = null, bestD = 0;
+    for (const k in GOODS) {
+      const a = from.stock[k] || 0, b = to.stock[k] || 0, min = k === 'metal' ? 6 : k === 'ore' || k === 'coal' ? 10 : 20;
+      if (a > min && a >= b * 2 + 6 && a - b > bestD) { best = k; bestD = a - b; }
+    }
+    return best ? { k: best, n: Math.min(8, Math.max(2, Math.floor(bestD / 3))) } : null;
+  }
+  function startTrade(p, c) {
+    if (!c.settled || p.child || people.some((q) => q.home === c.id && q.state === 'trade')) return false;
+    const others = camps.filter((o) => o !== c && o.settled && !o.abandoned && Math.abs(dWrap(c.col * T, o.col * T)) < 260 * T);
+    for (const o of others.sort(() => rnd() - 0.5)) {
+      const g = tradeGood(c, o); if (!g) continue;
+      c.stock[g.k] -= g.n; p.cargo = { k: g.k, n: g.n, to: o.id, back: false }; p.state = 'trade';
+      routeTo(p, o.col * T + rint(-10, 10), 0, false);
+      return true;
+    }
+    return false;
+  }
+  function tradeArrive(p, c) {
+    const g = p.cargo; if (!g) { p.state = 'idle'; return; }
+    const o = campById(g.to);
+    if (g.k) o.stock[g.k] = (o.stock[g.k] || 0) + g.n;
+    if (g.back) { p.cargo = null; p.state = 'idle'; return; }
+    const txt = `${fullName(p)} ${p.sex === 'K' ? 'przywiozła' : 'przywiózł'} wóz z ${GOODS[g.k]} do sąsiedniej osady.`;
+    if (!dev.handel) { dev.handel = nowS(); moment(txt + ' Odtąd osady wymieniają się tym, czego im brakuje.', o.col); }
+    rec('event', { text: txt, who: p.id });
+    const r = tradeGood(o, c);   // w drodze powrotnej wiezie to, czego tam jest za dużo
+    if (r) o.stock[r.k] -= r.n;
+    p.cargo = { k: r ? r.k : null, n: r ? r.n : 0, to: c.id, back: true };
+    routeTo(p, c.col * T + rint(-6, 6), 0, false);
+  }
+  // ---------- kłopoty: pożar chaty, susza, sroga zima ----------
+  const WATER_ST = ['fetch', 'tohut', 'pour'];
+  const drought = () => !!(weather.drought && nowS() < weather.drought);
+  function waterSource(p, c) { // studnia w osadzie albo najbliższa woda
+    const well = buildsOf(c, 'well').find(done);
+    if (well) return well.col * T + 6;
+    for (let d = 0; d < 70; d++) for (const sg of [1, -1]) { const col = wrapC(Math.floor(p.x / T) + sg * d); if (isWet(col)) return (col - sg * 2) * T + 2; }
+    return null;
+  }
+  function goFetch(p, c, target) { // po wodę: do studni, potem z wiadrem do celu
+    const src = waterSource(p, c);
+    p.wjob = target; p.water = false;
+    if (src == null) { p.water = true; p.state = 'tohut'; routeTo(p, target.x + rint(-6, 6), 0, false); return; }
+    p.state = 'fetch'; routeTo(p, src + rint(-2, 2), 0, false);
+  }
+  function troubleTick(c, list, dt, now, sh) {
+    if (!c.settled || c.abandoned || endState) { c.blaze = null; return; }
+    // pożar: najczęściej w suche lato, tylko za dnia
+    if (!c.blaze && sh >= 8 && sh < 15 && precipAt(c.col * T) < 0.2 && list.length >= 4 && rnd() < dt / (86400 * (drought() ? 1 : season === 1 ? 3 : 8))) {
+      const hs = c.huts.filter((u) => u.progress >= 1 && !u.ruin && !u.burnt);
+      if (hs.length) {
+        const u = hs[rint(0, hs.length - 1)];
+        c.blaze = { col: u.col, hp: 1 };
+        const txt = 'W osadzie zapaliła się chata! Mieszkańcy biegną z wiadrami po wodę.';
+        if (!dev.pozar) { dev.pozar = now; moment(txt, u.col); } else rec('event', { text: txt });
+      }
+    }
+    if (c.blaze) {
+      const B0 = c.blaze, u = c.huts.find((h) => h.col === B0.col);
+      B0.hp += dt / 1100 - precipAt(c.col * T) * dt / 150;
+      const end = (ok) => {
+        c.blaze = null;
+        for (const p of list) if (WATER_ST.includes(p.state) && p.wjob && p.wjob.fire) { p.state = 'idle'; p.route = []; p.water = false; p.wjob = null; }
+        if (!u) return;
+        if (ok) { u.soot = now; rec('event', { text: 'Pożar chaty ugaszono. Zostały tylko osmalone ściany.' }); if (!dev.ugaszony) { dev.ugaszony = now; moment('Pożar ugaszony! Wiadro za wiadrem mieszkańcy uratowali chatę. Na dachu zostały tylko czarne ślady.', u.col); } }
+        else { u.progress = 0.3; u.burnt = true; u.soot = now; const txt = 'Chata spłonęła. Sąsiedzi przyjęli pogorzelców pod swój dach, a budowniczowie już zbierają drewno na nową.'; moment(txt, u.col); rec('event', { text: txt }); }
+      };
+      if (!u || B0.hp <= 0) end(true); else if (B0.hp >= 2.2) end(false);
+    }
+    // spalona chata: odbudowa
+    for (const u of c.huts) {
+      if (u.burnt && u.progress >= 1) delete u.burnt;
+      if (u.burnt && !c.blaze && !c.buildJob && c.stock.wood >= 6) { c.stock.wood -= 6; c.buildJob = { col: u.col, hut: u }; }
+    }
+  }
+  function worldTrouble(dt, now) {
+    const yearNo = Math.floor((now - worldBorn) / 86400 / YEAR_DAYS);
+    // susza latem (nie co roku)
+    if (season === 1 && weather.droughtYear !== yearNo && yearPos > 0.3 && !endState) {
+      weather.droughtYear = yearNo;
+      if (rnd() < 0.4) {
+        weather.drought = now + 86400 * (1.5 + rnd() * 2);
+        const txt = 'Susza. Od wielu dni nie spadła ani kropla deszczu. Zboże więdnie, a mieszkańcy noszą wodę na pola.';
+        if (!dev.susza) { dev.susza = now; moment(txt, camps[0].col + 30); } else rec('event', { text: txt });
+      }
+    }
+    if (weather.drought && now >= weather.drought) { weather.drought = 0; rec('event', { text: 'Spadł deszcz. Susza minęła.' }); }
+    // sroga zima
+    if (season === 3 && weather.hardYear !== yearNo && !endState) {
+      weather.hardYear = yearNo;
+      if (rnd() < 0.35) {
+        weather.hard = yearNo;
+        const txt = 'Nadeszła sroga zima. Mróz ściska mocniej niż zwykle, ogniska pożerają drewno, a nocą słychać wilki.';
+        if (!dev.srogazima) { dev.srogazima = now; moment(txt, camps[0].col); } else rec('event', { text: txt });
+      }
+    }
+    hardWinter = season === 3 && weather.hard === yearNo;
+  }
   function release(p, c) { // zostawia bieżącą pracę
     if (c.digBusy === p) c.digBusy = null;
     if (c.buildJob && c.buildJob.who === p) c.buildJob.who = null;
@@ -1248,7 +1363,12 @@
       if (ageOf(p) >= p.life) { bury(p); continue; }
       const c = campOf(p);
       const storm = p.y <= surf[Math.floor(p.x / T)] * T + 2 && precipAt(c.col * T) > 0.6; // w ulewie chowają się (górnicy pod ziemią pracują dalej)
-      if (!storm && p.state !== 'migrate' && !p.hidden && c.settled && partyOn(c)) { // święto: tańczą przy ognisku, starsi patrzą
+      if (p.state === 'trade') { /* wóz jedzie dalej */ }
+      else if (c.blaze && !p.child && !isElder(p) && !p.hidden && p.state !== 'migrate' && p.y <= surf[Math.floor(p.x / T)] * T + 2) {
+        if (!WATER_ST.includes(p.state) || !p.wjob || !p.wjob.fire) { release(p, c); p.carry = null; goFetch(p, c, { x: c.blaze.col * T + 2, fire: true }); }
+      }
+      else if (WATER_ST.includes(p.state) && p.wjob && !p.wjob.fl) { p.state = 'idle'; p.route = []; p.water = false; p.wjob = null; }
+      else if (!storm && p.state !== 'migrate' && !p.hidden && c.settled && partyOn(c)) { // święto: tańczą przy ognisku, starsi patrzą
         if (!['dance', 'dancing', 'sit', 'sitting'].includes(p.state)) {
           release(p, c); p.carry = null;
           const el = isElder(p); p.state = el ? 'sit' : 'dance';
@@ -1266,12 +1386,13 @@
         }
       } else if (p.state === 'rest' || p.state === 'home') p.state = 'idle';
       if (!move(p, dt)) {
-        if (['chop', 'gather', 'dig', 'build', 'carry', 'home', 'migrate', 'visit', 'sow', 'harvest', 'fish', 'smelt', 'craft', 'garden', 'rodfish', 'sit', 'stroll', 'herd', 'dance', 'mourn'].includes(p.state) || ((p.state === 'wander' || p.state === 'play') && p.timer <= 0)) arrive(p);
+        if (['chop', 'gather', 'dig', 'build', 'carry', 'home', 'migrate', 'visit', 'sow', 'harvest', 'fish', 'smelt', 'craft', 'garden', 'rodfish', 'sit', 'stroll', 'herd', 'dance', 'mourn', 'trade', 'fetch', 'tohut'].includes(p.state) || ((p.state === 'wander' || p.state === 'play') && p.timer <= 0)) arrive(p);
         else if (p.state === 'idle') pickJob(p);
         workTick(p, dt);
       }
     }
     animalTick(dt, night, now);
+    if (worldBorn != null) worldTrouble(dt, now);
     for (const t of trees) if (t.felled && now > t.regrowAt) {
       // las odrasta w pobliżu wyciętego drzewa
       trees.splice(trees.indexOf(t), 1);
@@ -1279,7 +1400,7 @@
       let col = t.col, k = 0; while (!okTree(col) && k++ < 60) col = wrapC(t.col + rint(-12, 12));
       if (okTree(col)) plantTree(col); break;
     }
-    for (const b of bushes) if (b.berries <= 0 && now - b.empty > BERRY_REGROW_S && season !== 3) b.berries = 3;
+    for (const b of bushes) if (b.berries <= 0 && now - b.empty > BERRY_REGROW_S && season !== 3 && !drought()) b.berries = 3;
     // ścieżki, po których nikt nie chodzi, zarastają trawą
     pathAcc += dt;
     if (pathAcc > 60) {
@@ -1311,9 +1432,10 @@
       c.socAcc = (c.socAcc || 0) + dt;
       if (c.settled && c.socAcc >= 600) { const k = c.socAcc; c.socAcc = 0; society(c, list, k, now); }
       for (const p of list) { p.ate += dt; if (p.ate >= EAT_EVERY_S) { p.ate = 0; if (c.stock.food > 0) c.stock.food--; } }
-      if (c.settled && (night || evening)) { c.fireAcc += dt; if (c.fireAcc >= FIRE_WOOD_S / (season === 3 ? 2 : 1)) { c.fireAcc = 0; if (c.stock.wood > 0) c.stock.wood--; } }
+      if (c.settled && (night || evening)) { c.fireAcc += dt; if (c.fireAcc >= FIRE_WOOD_S / (season === 3 ? (hardWinter ? 3 : 2) : 1)) { c.fireAcc = 0; if (c.stock.wood > 0) c.stock.wood--; } }
       // zboże rośnie latem najszybciej, zimą wcale; deszcz pomaga
-      for (const fl of c.fields) if (fl.planted && (fl.g || 0) < 1) fl.g = Math.min(1, (fl.g || 0) + dt / CROP_GROW_S * [1, 1.3, 0.8, 0][season] * (1 + precipAt(fl.col * T)));
+      for (const fl of c.fields) if (fl.planted && (fl.g || 0) < 1) fl.g = Math.min(1, (fl.g || 0) + dt / CROP_GROW_S * [1, 1.3, 0.8, 0][season] * (1 + precipAt(fl.col * T)) * (drought() && !(fl.wet > now) ? 0.3 : 1));
+      troubleTick(c, list, dt, now, h);
       const yearNo = Math.floor((now - worldBorn) / 86400 / YEAR_DAYS);
       if (c.settled && !c.abandoned && season === 2 && yearPos > 0.56 && c.fields.length >= 2 && !c.party && c.harvestYear !== yearNo && !endState) { c.harvestYear = yearNo; planParty(c, 'dozynki'); rec('event', { text: 'W osadzie świętowano dożynki.' }); }
       if (c.funeral && now > c.funeral.until) c.funeral = null;
@@ -1882,7 +2004,35 @@
       for (let i = 0; i < 2; i++) { const ph = (t * 0.6 + i * 0.5) % 1, nx = fx - 6 + i * 11 + Math.round(Math.sin(ph * 6) * 2), ny = Math.round(fy - ph * 12); ctx.fillStyle = `rgba(255,240,200,${(1 - ph).toFixed(2)})`; ctx.fillRect(nx, ny, 2, 1); ctx.fillRect(nx + 1, ny - 3, 1, 3); }
     }
   }
-  function drawGlow(camX, camY, t) { // rzeczy, które świecą w ciemności: fajerwerki
+  function drawSoot(u, camX, camY) { // osmalona chata po pożarze (przez dobę)
+    if (!u.soot || nowS() - u.soot > 86400 || u.progress < 1) return;
+    const x0 = Math.round(sxOf(u.col * T - 6, camX)), y0 = groundY(u.col) - camY;
+    if (x0 < -20 || x0 > VW + 20) return;
+    ctx.fillStyle = 'rgba(20,16,14,0.55)';
+    for (let i = 0; i < 9; i++) ctx.fillRect(x0 + 1 + Math.floor(hash(u.col, i) * 14), y0 - 6 - Math.floor(hash(i, u.col) * 12), 2, 1 + (i % 2));
+  }
+  function drawGlow(camX, camY, t) { // rzeczy, które świecą w ciemności: płomienie pożaru, fajerwerki
+    for (const c of camps) { // pożar chaty
+      if (!c.blaze) continue;
+      const u = c.huts.find((h) => h.col === c.blaze.col); if (!u) continue;
+      const x0 = Math.round(sxOf(u.col * T - 6, camX)), y0 = groundY(u.col) - camY, hh = u.big ? 15 : u.stone ? 8 : 7, k = clamp(c.blaze.hp, 0.2, 2.2);
+      if (x0 < -30 || x0 > VW + 30) continue;
+      for (let i = 0; i < 6; i++) { // dym
+        const ph = (t * 0.35 + i / 6) % 1;
+        ctx.fillStyle = `rgba(60,56,56,${(0.5 * (1 - ph)).toFixed(2)})`; ctx.fillRect(x0 + 6 + Math.round(Math.sin(ph * 5 + i) * 3 + ph * 8), y0 - hh - 8 - Math.round(ph * 30), 3, 2);
+      }
+      for (let x = 0; x < 16; x++) {
+        const fl = Math.max(0, Math.round((2 + 4 * k) * (0.5 + 0.5 * Math.sin(t * 11 + x * 1.7) * Math.sin(t * 7.3 + x))));
+        if (hash(x, 3) > 0.35 + k * 0.3) continue;
+        const top = y0 - hh - 4 - fl;
+        ctx.fillStyle = 'rgba(255,120,30,0.85)'; ctx.fillRect(x0 + x, top, 1, fl + 3);
+        ctx.fillStyle = 'rgba(255,220,90,0.8)'; ctx.fillRect(x0 + x, top + Math.ceil(fl / 2), 1, Math.max(1, Math.floor(fl / 2)));
+      }
+      ctx.globalCompositeOperation = 'lighter';
+      const g = ctx.createRadialGradient(x0 + 8, y0 - hh, 0, x0 + 8, y0 - hh, 30); g.addColorStop(0, 'rgba(255,130,40,0.25)'); g.addColorStop(1, 'rgba(255,130,40,0)');
+      ctx.fillStyle = g; ctx.fillRect(x0 - 22, y0 - hh - 30, 60, 60);
+      ctx.globalCompositeOperation = 'source-over';
+    }
     if (!dev.power) return;
     for (const c of camps) {
       if (!c.party || !c.party.on) continue;
@@ -2160,6 +2310,14 @@
       }
       return;
     }
+    if (p.state === 'trade' && p.cargo) { // ręczny wóz z towarem
+      const cx = x - p.face * 7, R = (c, a, b, w, h) => { ctx.fillStyle = c; ctx.fillRect(a, b, w, h); };
+      R('#5a3a1e', Math.min(cx, x) + (p.face > 0 ? 3 : 1), y - 4, 4, 1);
+      R('#7a5030', cx - 3, y - 5, 7, 3); R('#5a3a1e', cx - 3, y - 3, 7, 1);
+      R('#2a2018', cx - 2, y - 2, 2, 2); R('#2a2018', cx + 1, y - 2, 2, 2); R('#8a7a6a', cx - 2 + (walking && f ? 1 : 0), y - 2, 1, 1); R('#8a7a6a', cx + 1 + (walking && f ? 1 : 0), y - 2, 1, 1);
+      const cc = { food: '#c43a52', wood: '#8a5a32', stone: '#9a9aa2', metal: '#c8c8d4', coal: '#2a2a2e', ore: '#a0603a' }[p.cargo.k];
+      if (cc && p.cargo.n > 0) { R(cc, cx - 2, y - 6, 5, 1); if (p.cargo.n > 3) R(cc, cx - 1, y - 7, 3, 1); }
+    }
     const sh = solar(H0), sleeping = p.state === 'rest' && (sh >= 22 || sh < 5.5);
     if (sleeping) {
       ctx.fillStyle = p.cloth; ctx.fillRect(x - 2, y - 2, 5, 2); ctx.fillStyle = p.skin; ctx.fillRect(x + 3 * p.face, y - 2, 2, 2);
@@ -2194,6 +2352,8 @@
       else { ctx.fillStyle = '#1a1a22'; ctx.fillRect(x - 1, y - H + 2, 3, 3); ctx.fillStyle = '#f4f4f8'; ctx.fillRect(x, y - H + 2, 1, 1); }
     }
     if (p.state === 'chopping' || p.state === 'digging' || p.state === 'building' || p.state === 'crafting') { ctx.fillStyle = '#9a9aa2'; ctx.fillRect(x + p.face * (swing ? 3 : 2), y - H + (swing ? 0 : 2), 1, 2); }
+    if ((p.water && WATER_ST.includes(p.state)) || p.state === 'fetch') { ctx.fillStyle = '#6a6a72'; ctx.fillRect(x + p.face * 2, y - 4, 2, 2); if (p.water) { ctx.fillStyle = '#6aa8e0'; ctx.fillRect(x + p.face * 2, y - 4, 2, 1); } }
+    if (p.state === 'pour' && Math.floor(t * 6) % 2) { ctx.fillStyle = '#9ad0ff'; ctx.fillRect(x + p.face * 4, y - 6, 1, 1); ctx.fillRect(x + p.face * 5, y - 4, 1, 1); ctx.fillRect(x + p.face * 5, y - 2, 1, 1); }
     if (p.carry === 'wood') { ctx.fillStyle = '#8a5a32'; ctx.fillRect(x - 2, y - H - 1, 5, 1); }
     if (p.carry === 'food') { ctx.fillStyle = '#c43a52'; ctx.fillRect(x, y - H - 1, 2, 1); }
   }
@@ -2345,7 +2505,9 @@
   }
   if (Q.has('swieto')) { // test: święto w pierwszej osadzie (wesele | dozynki | pogrzeb)
     const c = camps[0], k = Q.get('swieto') || 'dozynki', ad = people.filter((p) => !p.child);
-    if (k === 'pogrzeb') funeral(c, ad[0], wrapC(c.col - 10)); else planParty(c, k, ad.find((p) => p.sex === 'K'), ad.find((p) => p.sex === 'M'));
+    if (k === 'pogrzeb') funeral(c, ad[0], wrapC(c.col - 10));
+    else if (k === 'pozar') { const u = c.huts.find((h) => h.progress >= 1); if (u) c.blaze = { col: u.col, hp: 1 }; }
+    else if (k === 'susza') weather.drought = nowS() + 86400; else planParty(c, k, ad.find((p) => p.sex === 'K'), ad.find((p) => p.sex === 'M'));
   }
   // nadrabianie czasu świata (po zamknięciu aplikacji albo uśpieniu komputera), krok 2 s
   const MAX_CATCH_S = 12 * 86400;
@@ -2369,7 +2531,7 @@
   if (saved) setTimeout(() => {
     const away = Q.has('nieobecnosc') ? Number(Q.get('nieobecnosc')) * 3600 : Math.min(MAX_CATCH_S, Math.max(0, (Date.now() - (saved.real || Date.now())) / 1000 * TIME_SCALE));   // test: godziny świata
     catchUp(away);
-    if (Q.has('nieobecnosc')) { console.log('STAN', stan()); console.log('RZEMIOSLO', builds.filter((x) => x.craft).map((x) => x.kind + (x.progress < 1 ? '(' + Math.round(x.progress * 100) + '%)' : '')).join(' '), 'STANY', JSON.stringify(people.reduce((m, p) => { m[p.state] = (m[p.state] || 0) + 1; return m; }, {})), 'ZWIERZETA', JSON.stringify(animals.reduce((m, a) => { m[a.kind] = (m[a.kind] || 0) + 1; return m; }, {})), 'ZAGRODY', builds.filter((x) => x.kind === 'pen').map((x) => x.sheep + '/' + x.hens + (x.dog ? 'P' : '')).join(' '), 'WILKI', dev.wilki ? 1 : 0); }
+    if (Q.has('nieobecnosc')) { console.log('STAN', stan()); console.log('RZEMIOSLO', builds.filter((x) => x.craft).map((x) => x.kind + (x.progress < 1 ? '(' + Math.round(x.progress * 100) + '%)' : '')).join(' '), 'STANY', JSON.stringify(people.reduce((m, p) => { m[p.state] = (m[p.state] || 0) + 1; return m; }, {})), 'ZWIERZETA', JSON.stringify(animals.reduce((m, a) => { m[a.kind] = (m[a.kind] || 0) + 1; return m; }, {})), 'ZAGRODY', builds.filter((x) => x.kind === 'pen').map((x) => x.sheep + '/' + x.hens + (x.dog ? 'P' : '')).join(' '), 'WILKI', wolfVisits, dev.wilki ? 1 : 0, 'POZARY', dev.pozar ? 1 : 0); }
     last = performance.now();
   }, 400);
   updateSeason(nowS());
@@ -2409,7 +2571,7 @@
   // ---------- karta mieszkańca (kliknięcie w postać) ----------
   const cardEl = document.getElementById('card');
   let sel = null, selDead = null, cardOpen = false, cardMore = false, cardUntil = 0, lifeData = null;
-  const STATE_TXT = { chopping: 'rąbie drzewo', chop: 'idzie po drewno', digging: 'kopie', dig: 'schodzi do kopalni', building: 'buduje', build: 'idzie na budowę', picking: 'zbiera jagody', gather: 'idzie po jagody', sowing: 'sieje zboże', sow: 'idzie w pole', harvesting: 'zbiera plony', harvest: 'idzie na żniwa', fishing: 'łowi ryby', fish: 'idzie do łodzi', smelting: 'wytapia metal', smelt: 'idzie do kuźni', rest: 'odpoczywa przy ognisku', home: 'wraca do domu', play: 'bawi się', migrate: 'wędruje', visit: 'idzie w odwiedziny', visiting: 'jest w odwiedzinach', carry: 'niesie zapasy do osady', wander: 'spaceruje', idle: 'zastanawia się, co robić', craft: 'idzie coś zbudować', crafting: 'buduje', garden: 'idzie do ogródka', gardening: 'pracuje w ogródku', rodfish: 'idzie na pomost', rodfishing: 'łowi ryby z pomostu', sit: 'idzie posiedzieć przy ognisku', sitting: 'siedzi i rozmawia', stroll: 'idzie na spacer', looking: 'podziwia okolicę', herd: 'idzie do zagrody', herding: 'pasie owce', dance: 'idzie na zabawę', dancing: 'tańczy przy ognisku', mourn: 'idzie na pogrzeb', mourning: 'żegna bliską osobę nad grobem' };
+  const STATE_TXT = { chopping: 'rąbie drzewo', chop: 'idzie po drewno', digging: 'kopie', dig: 'schodzi do kopalni', building: 'buduje', build: 'idzie na budowę', picking: 'zbiera jagody', gather: 'idzie po jagody', sowing: 'sieje zboże', sow: 'idzie w pole', harvesting: 'zbiera plony', harvest: 'idzie na żniwa', fishing: 'łowi ryby', fish: 'idzie do łodzi', smelting: 'wytapia metal', smelt: 'idzie do kuźni', rest: 'odpoczywa przy ognisku', home: 'wraca do domu', play: 'bawi się', migrate: 'wędruje', visit: 'idzie w odwiedziny', visiting: 'jest w odwiedzinach', carry: 'niesie zapasy do osady', wander: 'spaceruje', idle: 'zastanawia się, co robić', craft: 'idzie coś zbudować', crafting: 'buduje', garden: 'idzie do ogródka', gardening: 'pracuje w ogródku', rodfish: 'idzie na pomost', rodfishing: 'łowi ryby z pomostu', sit: 'idzie posiedzieć przy ognisku', sitting: 'siedzi i rozmawia', stroll: 'idzie na spacer', looking: 'podziwia okolicę', herd: 'idzie do zagrody', herding: 'pasie owce', trade: 'wiezie towary wozem', fetch: 'biegnie po wodę', tohut: 'niesie wiadro z wodą', pour: 'wylewa wodę', dance: 'idzie na zabawę', dancing: 'tańczy przy ognisku', mourn: 'idzie na pogrzeb', mourning: 'żegna bliską osobę nad grobem' };
   const CARRY_TXT = { wood: 'drewno', food: 'jedzenie', stone: 'kamień', ore: 'rudę', metal: 'metal' };
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
   const dayOf = (t) => Math.floor((t - (worldBorn || 0)) / 86400) + 1;
@@ -2649,7 +2811,7 @@
     drawSkyThings(camX, camY, t);
     drawBirds(camX, camY, t);
     for (const s of builds) drawBuild(s, camX, camY, t, campNight, dt);
-    for (const c of camps) { drawFields(c, camX, camY, t); drawStock(c, camX, camY); for (const u of c.huts) drawHut(u, camX, camY, campNight, t); drawTotem(c, camX, camY); drawSnowman(c, camX, camY); drawFeast(c, camX, camY, t); if (c.fireLit) drawFire(c, camX, camY, t, campNight); drawBoat(c, camX, camY, t); }
+    for (const c of camps) { drawFields(c, camX, camY, t); drawStock(c, camX, camY); for (const u of c.huts) { drawHut(u, camX, camY, campNight, t); drawSoot(u, camX, camY); } drawTotem(c, camX, camY); drawSnowman(c, camX, camY); drawFeast(c, camX, camY, t); if (c.fireLit) drawFire(c, camX, camY, t, campNight); drawBoat(c, camX, camY, t); }
     drawAnimals(camX, camY, t);
     for (const p of people) drawPerson(p, camX, camY, t);
     if (sel && !selDead && !sel.hidden) { // znacznik nad wybraną osobą
