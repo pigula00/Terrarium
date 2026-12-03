@@ -1176,6 +1176,7 @@
     }
     for (let i = animals.length - 1; i >= 0; i--) {
       const a = animals[i], S = ANI[a.kind];
+      if (catchingUp && !a.pen && a.kind !== 'wolf') continue;   // dzikie zwierzęta przy nadrabianiu czasu stoją (i tak nikt nie patrzy)
       a.timer -= dt; if (a.bark > 0) a.bark -= dt;
       let sp = 0, dir = 0;
       if (a.kind === 'wolf') {

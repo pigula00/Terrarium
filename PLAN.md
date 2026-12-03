@@ -53,6 +53,8 @@ Zasady:
 
 - [x] Wolny czas: zamiast stać, mieszkańcy budują drobne rzeczy (ławka, klomby, ogródek, studnia, drewutnia, płot i strach na wróble przy polach, drogowskaz, pomost, wieża widokowa, pomnik), robią zapasy drewna, pracują w ogródku, łowią z pomostu, siedzą i rozmawiają przy ognisku, spacerują; dzieci się bawią (z `nieobecnosc` wypisuje RZEMIOSLO i STANY)
 
+- [x] Życie świata: zwierzęta (sarny, zające, kozy według krainy, klucze ptaków, wyskakujące ryby; zagroda z owcami i kurami, pasterz, wilki nocą, pies pasterski), święta (wesela z tańcami, dożynki z wieńcem, pogrzeby z bliskimi nad grobem, fajerwerki w epoce prądu), handel wozami między osadami, kłopoty (pożar chaty gaszony wiadrami, susza z podlewaniem pól, sroga zima), port nad morzem i statki (żaglowce, parowce), okno „Kronika świata” w zasobniku (światy, dzieje, pokolenia, życiorysy, drzewa rodzin). Testy: , 
+
 ## Jak wznowić pracę
 Przeczytaj ten plik, `git log` pokazuje ostatni działający punkt kontrolny.
 Uruchomienie: skrót `Terrarium.lnk` albo `npm start` (tapeta), `npm run okno` (okno).
