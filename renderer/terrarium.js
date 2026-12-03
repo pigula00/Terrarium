@@ -1230,7 +1230,36 @@
   }
   const stars = Array.from({ length: 900 }, () => [rnd() * WPX, rnd() * 260, rnd()]);
   const clouds = Array.from({ length: 22 }, () => ({ x: rnd() * WPX, y: rint(40, 150), w: rint(16, 44), s: 1 + rnd() * 2.5 }));
-  const hillAt = (x, k) => 30 * ringNoise(x / T, 45, 11 + k) + 10 * ringNoise(x / T, 12, 12 + k);
+  // ---------- tło: dalsze części krainy, na którą patrzysz ----------
+  // udział każdej krainy w kolumnie (rozmyty, żeby tło przechodziło łagodnie między krainami)
+  const BGW = (() => {
+    const R = 22, raw = new Float32Array(5 * TW), out = new Float32Array(5 * TW);
+    for (let c = 0; c < TW; c++) raw[biomeAt(c) * TW + c] = 1;
+    for (let b = 0; b < 5; b++) for (let c = 0; c < TW; c++) { let n = 0; for (let d = -R; d <= R; d++) n += raw[b * TW + wrapC(c + d)]; out[b * TW + c] = n / (2 * R + 1); }
+    return out;
+  })();
+  const n1 = (u, sd) => vnoise2(u, sd * 17.3);                     // gładki szum wzdłuż tła
+  const tri = (u) => 1 - Math.abs(2 * (u - Math.floor(u)) - 1);   // ząbki (czubki drzew)
+  const rid = (u, sd) => 1 - Math.abs(2 * n1(u, sd) - 1);          // grzbiety gór
+  // warstwy tła: paralaksa, ile koloru nieba (oddalenie), linia śniegu; dla każdej krainy: wysokość nad horyzontem i kolor
+  // (u = położenie w pikselach ekranu tej warstwy)
+  const BG_LAYERS = [
+    { par: 0.2, air: 0.42, snow: 92, b: [
+      (u) => 36 + 18 * n1(u / 140, 1) + 6 * n1(u / 40, 2),                                   // łąka: łagodne wzgórza
+      (u) => 38 + 18 * n1(u / 130, 3) + 4 * n1(u / 30, 4) + 2.5 * tri(u / 3),               // las: wzgórza porośnięte lasem
+      (u) => 44 + 95 * rid(u / 170, 5) + 14 * n1(u / 45, 6),                                // góry: wysokie szczyty
+      (u) => 22 + 20 * Math.pow(n1(u / 160, 7), 1.5) + 4 * n1(u / 50, 8),                                  // pustynia: płaskie wydmy
+      (u) => Math.max(0, 46 * (n1(u / 150, 9) - 0.74)),                                     // morze: horyzont, czasem daleka wyspa
+    ], col: [[66, 98, 106], [36, 66, 62], [80, 90, 110], [196, 150, 96], [72, 106, 140]] },
+    { par: 0.45, air: 0.62, snow: 62, b: [
+      (u) => 14 + 14 * n1(u / 80, 11) + 4 * n1(u / 22, 12),
+      (u) => 14 + 9 * n1(u / 80, 13) + 4 + (2 + 4 * n1(Math.floor(u / 4), 14)) * tri(u / 4),   // las: korony drzew
+      (u) => 24 + 62 * rid(u / 95, 15) + 8 * n1(u / 24, 16),
+      (u) => 8 + 22 * Math.pow(n1(u / 70, 17), 1.6),                                          // pustynia: wydmy
+      (u) => -14,
+    ], col: [[58, 100, 60], [26, 62, 42], [94, 98, 108], [214, 170, 108], [72, 106, 140]] },
+  ];
+  let camFracX = 0, bgAcc = null, bgLastCam = 0, horW = null;   // tło płynie z nieobciętą kamerą
 
   function drawSky(camX, camY, t) {
     const BAND = 3;
@@ -1250,7 +1279,10 @@
       ctx.fillStyle = `rgba(255,255,240,${dark * tw * (0.3 + 0.7 * k)})`; ctx.fillRect(x | 0, (sy - camY) | 0, 1, 1);
     }
     // słońce i księżyc: położenie według godziny w środku widoku
-    const hc = hourAtX(camX + VW / 2), cx = VW / 2, horizon = surf[wrapC(Math.floor((camX + VW / 2) / T))] * T - camY;
+    const camXf = camX + camFracX, ccol = wrapC(Math.floor((camXf + VW / 2) / T));
+    const horT = Math.min(surf[ccol], SEA) * T;   // linia horyzontu: powierzchnia lądu albo wody w środku widoku, wygładzona
+    horW = horW == null || Math.abs(horT - horW) > 300 ? horT : horW + (horT - horW) * 0.04;
+    const hc = hourAtX(camX + VW / 2), cx = VW / 2, horizon = horW - camY;
     const R = Math.min(VW * 0.55, 420);
     const ang = (solar(hc) - 12) / 24 * 2 * Math.PI, overcast = cellAt(camX + VW / 2)[0] > 0.55;
     const sx = cx + Math.sin(ang) * R, sy = horizon - Math.cos(ang) * R * 0.85;
@@ -1258,12 +1290,22 @@
     const mx = cx - Math.sin(ang) * R, my = horizon + Math.cos(ang) * R * 0.85;
     if (my < horizon + 10 && !overcast) { ctx.fillStyle = '#e8ecf4'; disc(mx, my, 5); ctx.fillStyle = rgb(skyColors(hc)[0], 0.9); disc(mx + 2, my - 1, 4); }
     // wzgórza w tle (paralaksa, z zawijaniem)
-    const hb = horizon;
-    for (const [k, par, base, col] of [[0, 0.35, hb - 60, [52, 74, 96]], [1, 0.6, hb - 30, [36, 60, 52]]]) {
+    if (bgAcc == null) bgAcc = camXf; else bgAcc += dWrap(bgLastCam, camXf);
+    bgLastCam = camXf;
+    const skyBot = skyColors(hc)[1], dark = 1 - sunAt(hc), wv = [0, 0, 0, 0, 0];
+    for (const L of BG_LAYERS) {
+      const mixA = L.air + 0.3 * dark * (1 - L.air), cols = L.col.map((c) => mixc(skyBot, c, mixA)), snowC = mixc(skyBot, [236, 240, 246], mixA);
       for (let x = 0; x < VW; x++) {
-        const wx = wrapX(camX * par + x), h = hourAtX(camX + x), [, bot] = skyColors(h), dark = 1 - sunAt(h);
-        const y = Math.round(base + hillAt(wx, k) * 1.4);
-        ctx.fillStyle = rgb(mixc(bot, col, 0.5 + 0.35 * dark)); ctx.fillRect(x, y, 1, VH);
+        const c = wrapC(Math.floor((camX + x) / T)), u = bgAcc * L.par + x - VW / 2;   // kraina z przodu, kształt z paralaksą
+        let H = 0, r = 0, g = 0, bl = 0;
+        for (let b = 0; b < 5; b++) { const w = BGW[b * TW + c]; wv[b] = w; if (w < 0.005) continue; H += w * L.b[b](u); const k = cols[b]; r += w * k[0]; g += w * k[1]; bl += w * k[2]; }
+        const y = horizon - H, yi = Math.floor(y), cover = 1 - (y - yi);
+        let snowRows = 0;
+        if (wv[B.GORY] > 0.3 && H > L.snow) snowRows = Math.min(9, (H - L.snow) * 0.5) * wv[B.GORY];
+        const base = `rgb(${r | 0},${g | 0},${bl | 0})`;
+        ctx.fillStyle = base; ctx.fillRect(x, yi + 1, 1, VH);
+        if (snowRows > 0.3) { ctx.fillStyle = rgb(snowC); ctx.fillRect(x, yi + 1, 1, Math.round(snowRows)); }
+        ctx.fillStyle = snowRows > 0.3 ? rgb(snowC, cover) : `rgba(${r | 0},${g | 0},${bl | 0},${cover.toFixed(2)})`; ctx.fillRect(x, yi, 1, 1);   // górny piksel półprzezroczysty: płynny ruch
       }
     }
     // chmury
@@ -2063,7 +2105,7 @@
       momEl.querySelector('.when').textContent = (shown.recap > 1 ? `Gdy cię nie było (${shown.recap} wydarzeń) · ` : '') + `Dzień ${Math.max(1, Math.floor((shown.t / 1000 - (worldBorn || shown.t / 1000)) / 86400) + 1)} · ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
       momEl.querySelector('.text').textContent = shown.text;
       momEl.classList.add('on');
-      if (shown.col != null && (IS_WALL || MODE === 'okno')) { autoTarget = null; autoCamp = { col: shown.col }; autoUntil = focusUntil = performance.now() / 1000 + 45; if (MODE === 'okno') camTarget = wrapX(shown.col * T - VW / 2); }
+      if (shown.col != null && (IS_WALL || MODE === 'okno') && !Q.has('kamera')) { autoTarget = null; autoCamp = { col: shown.col }; autoUntil = focusUntil = performance.now() / 1000 + 45; if (MODE === 'okno') camTarget = wrapX(shown.col * T - VW / 2); }
     }
   }
   function frame(now) {
@@ -2109,7 +2151,7 @@
     const camYf = clamp(baseY + camYOff, -VH * 0.9, HPX - VH);
     camY = Math.floor(camYf);
     const fracX = camX - Math.floor(camX), fracY = camYf - camY;
-    camX -= fracX;
+    camX -= fracX; camFracX = fracX;
 
     drawSky(camX, camY, t);
     blitWrapped(tileCv, WPX, 1, camX, camY);
