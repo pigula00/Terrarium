@@ -39,11 +39,11 @@
   // na tej samej wysokości (różnica położenia monitorów w ustawieniach Windows jest pomijana)
   const MONS = Q.has('ekrany') ? Q.get('ekrany').split(';').map((m) => m.split(',').map(Number)) : null;
   const MINX = MONS ? Math.min(...MONS.map((m) => m[0])) : 0;
-  const monCvs = MONS ? MONS.map((m) => { const c = document.createElement('canvas'); Object.assign(c.style, { position: 'fixed', left: m[0] + 'px', top: m[1] + 'px', width: m[2] + 'px', height: m[3] + 'px', imageRendering: 'pixelated' }); c.width = Math.ceil(m[2] / SCALE); c.height = Math.ceil(m[3] / SCALE); document.body.insertBefore(c, document.body.firstChild); const x = c.getContext('2d'); x.imageSmoothingEnabled = false; return { m, c, x }; }) : null;
+  const monCvs = MONS ? MONS.map((m) => { const c = document.createElement('canvas'); Object.assign(c.style, { position: 'fixed', left: m[0] + 'px', top: m[1] + 'px', width: m[2] + 'px', height: m[3] + 'px', imageRendering: 'pixelated' }); c.width = Math.ceil(m[2] / SCALE) + 1; c.height = Math.ceil(m[3] / SCALE) + 1; c.style.width = c.width * SCALE + 'px'; c.style.height = c.height * SCALE + 'px'; document.body.insertBefore(c, document.body.firstChild); const x = c.getContext('2d'); x.imageSmoothingEnabled = false; return { m, c, x }; }) : null;
   if (MONS) cv.style.display = 'none';
   const toLogical = (x, y) => { if (!MONS) return [x, y]; const m = MONS.find((k) => x >= k[0] && x < k[0] + k[2]) || MONS[0]; return [x - MINX, y - m[1]]; };
   function resize() {
-    VW = Math.ceil((MONS ? Math.max(...MONS.map((m) => m[0] + m[2])) - MINX : innerWidth) / SCALE); VH = Math.ceil((MONS ? Math.max(...MONS.map((m) => m[3])) : innerHeight) / SCALE);
+    VW = Math.ceil((MONS ? Math.max(...MONS.map((m) => m[0] + m[2])) - MINX : innerWidth) / SCALE) + 1; VH = Math.ceil((MONS ? Math.max(...MONS.map((m) => m[3])) : innerHeight) / SCALE) + 1;
     cv.width = VW; cv.height = VH; ctx.imageSmoothingEnabled = false;
   }
   addEventListener('resize', resize); resize();
@@ -2051,7 +2051,11 @@
     baseSm = baseSm == null || Math.abs(baseRaw - baseSm) > VH ? baseRaw : baseSm + (baseRaw - baseSm) * Math.min(1, dt * 0.5);   // łagodnie w górę i w dół nad górami
     const baseY = baseSm;
     camYOff = clamp(camYOff, -VH * 0.9 - baseY, HPX - VH - baseY); camYWant = clamp(camYWant, -VH * 0.9 - baseY, HPX - VH - baseY);
-    camY = Math.round(clamp(baseY + camYOff, -VH * 0.9, HPX - VH));
+    // płynny ruch: świat rysowany w całych pikselach, a ułamek piksela przesuwa gotowy obraz na ekranie
+    const camYf = clamp(baseY + camYOff, -VH * 0.9, HPX - VH);
+    camY = Math.floor(camYf);
+    const fracX = camX - Math.floor(camX), fracY = camYf - camY;
+    camX -= fracX;
 
     drawSky(camX, camY, t);
     blitWrapped(tileCv, WPX, 1, camX, camY);
@@ -2103,6 +2107,9 @@
     planetTimer -= dt;
     if (showPlanet && planetTimer <= 0) { drawPlanet(camX); planetTimer = 0.25; }
     const hh = Math.floor(H0), mm = Math.floor((H0 - hh) * 60);
+    camX = wrapX(camX + fracX);
+    const shift = `translate(${(-fracX * SCALE).toFixed(2)}px,${(-fracY * SCALE).toFixed(2)}px)`;
+    if (monCvs) for (const k of monCvs) k.c.style.transform = shift; else { cv.style.transform = shift; cv.style.width = VW * SCALE + 'px'; cv.style.height = VH * SCALE + 'px'; }
     if (monCvs) for (const k of monCvs) k.x.drawImage(cv, (k.m[0] - MINX) / SCALE, 0, k.c.width, k.c.height, 0, 0, k.c.width, k.c.height);   // kawałki pasa na poszczególne ekrany
     if (IS_WALL) return;   // tapeta bez napisów
     const sum = (k) => camps.reduce((n, c) => n + (c.stock[k] || 0), 0), wd = (nowS() - (worldBorn || nowS())) / 86400;
