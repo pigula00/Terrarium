@@ -10,10 +10,12 @@
 (() => {
   // ---------- ustawienia ----------
   const T = 4;                     // piksele grafiki na kafelek
-  const SCALE = 3;                 // powiększenie pikseli na ekranie (12 px ekranu na kafelek)
+  let SCALE = 3;                   // powiększenie pikseli na ekranie (12 px ekranu na kafelek); zmienia je przybliżanie
+  const ZOOMS = [2, 3, 4, 5, 6, 8];
   const TW = 600, TH = 140;        // rozmiar świata w kafelkach
   const WPX = TW * T, HPX = TH * T;
   const Q = new URLSearchParams(location.search);
+  if (ZOOMS.includes(Number(Q.get('zoom')))) SCALE = Number(Q.get('zoom'));
   const FORCE_HOUR = Q.has('godzina') ? Number(Q.get('godzina')) : null;
   const SPEED = Number(Q.get('szybko') || 1);
   // ziarno świata: w testach stałe (albo ?ziarno=), naprawdę losowe przy każdym nowym świecie
@@ -39,12 +41,13 @@
   // na tej samej wysokości (różnica położenia monitorów w ustawieniach Windows jest pomijana)
   const MONS = Q.has('ekrany') ? Q.get('ekrany').split(';').map((m) => m.split(',').map(Number)) : null;
   const MINX = MONS ? Math.min(...MONS.map((m) => m[0])) : 0;
-  const monCvs = MONS ? MONS.map((m) => { const c = document.createElement('canvas'); Object.assign(c.style, { position: 'fixed', left: m[0] + 'px', top: m[1] + 'px', width: m[2] + 'px', height: m[3] + 'px', imageRendering: 'pixelated' }); c.width = Math.ceil(m[2] / SCALE) + 2; c.height = Math.ceil(m[3] / SCALE) + 1; c.style.width = c.width * SCALE + 'px'; c.style.height = c.height * SCALE + 'px'; document.body.insertBefore(c, document.body.firstChild); const x = c.getContext('2d'); x.imageSmoothingEnabled = false; return { m, c, x }; }) : null;
+  const monCvs = MONS ? MONS.map((m) => { const c = document.createElement('canvas'); Object.assign(c.style, { position: 'fixed', left: m[0] + 'px', top: m[1] + 'px', width: m[2] + 'px', height: m[3] + 'px', imageRendering: 'pixelated' }); document.body.insertBefore(c, document.body.firstChild); const x = c.getContext('2d'); x.imageSmoothingEnabled = false; return { m, c, x }; }) : null;
   if (MONS) cv.style.display = 'none';
   const toLogical = (x, y) => { if (!MONS) return [x, y]; const m = MONS.find((k) => x >= k[0] && x < k[0] + k[2]) || MONS[0]; return [x - MINX, y - m[1]]; };
   function resize() {
     VW = Math.ceil((MONS ? Math.max(...MONS.map((m) => m[0] + m[2])) - MINX : innerWidth) / SCALE) + 2; VH = Math.ceil((MONS ? Math.max(...MONS.map((m) => m[3])) : innerHeight) / SCALE) + 1;
     cv.width = VW; cv.height = VH; ctx.imageSmoothingEnabled = false;
+    if (monCvs) for (const k of monCvs) { const c = k.c; c.width = Math.ceil(k.m[2] / SCALE) + 2; c.height = Math.ceil(k.m[3] / SCALE) + 1; c.style.width = c.width * SCALE + 'px'; c.style.height = c.height * SCALE + 'px'; k.x.imageSmoothingEnabled = false; }
   }
   addEventListener('resize', resize); resize();
   // tapeta na kilku monitorach: kamera, podpisy i karta trzymają się głównego ekranu (ekran=x,y,szer,wys w pikselach okna)
@@ -1761,7 +1764,7 @@
   let camX = wrapX((Q.has('kamera') ? Number(Q.get('kamera')) : camp.col) * T - FX()), camTarget = null, camY = 0;
   let camYOff = Q.has('kameray') ? Number(Q.get('kameray')) : 0, camYWant = camYOff;   // przesunięcie w pionie: w dół pod ziemię, w górę do nieba
   const keys = new Set();
-  addEventListener('keydown', (e) => { keys.add(e.key); if (e.key === ' ') { camTarget = camp.col * T - VW / 2; camYOff = camYWant = 0; } if (e.key === 'p' || e.key === 'P') { showPlanet = !showPlanet; pcv.style.display = showPlanet ? '' : 'none'; } });
+  addEventListener('keydown', (e) => { keys.add(e.key); if (e.key === ' ') { camTarget = camp.col * T - VW / 2; camYOff = camYWant = 0; } if (e.key === '+' || e.key === '=') zoomStep(1); if (e.key === '-') zoomStep(-1); if (e.key === 'p' || e.key === 'P') { showPlanet = !showPlanet; pcv.style.display = showPlanet ? '' : 'none'; } });
   addEventListener('keyup', (e) => keys.delete(e.key));
   let drag = null;
   let downXY = null;
@@ -1774,7 +1777,7 @@
     if (drag != null && downXY) { if (dragY == null) dragY = e.clientY; camYOff -= (e.clientY - dragY) / SCALE; camYWant = camYOff; dragY = e.clientY; }
   });
   addEventListener('mouseup', () => { dragY = null; });
-  addEventListener('wheel', (e) => { if (MODE !== 'okno') return; camYOff += e.deltaY / SCALE * 0.6; camYWant = camYOff; }, { passive: true });
+  addEventListener('wheel', (e) => { if (MODE !== 'okno') return; if (e.ctrlKey) { zoomStep(e.deltaY < 0 ? 1 : -1); return; } camYOff += e.deltaY / SCALE * 0.6; camYWant = camYOff; }, { passive: true });
   if (!showPlanet && !IS_WIDGET) pcv.style.display = 'none';
 
   // ---------- pętla ----------
@@ -1985,6 +1988,21 @@
     const tr = `translate(${(-(shiftX + extra) * SCALE).toFixed(2)}px,${(-shiftY * SCALE).toFixed(2)}px)`;
     if (monCvs) for (const k of monCvs) k.c.style.transform = tr; else cv.style.transform = tr;
   }
+  // przybliżanie: większe lub mniejsze piksele, środek głównego ekranu zostaje w tym samym miejscu świata
+  const zoomFits = (z) => Math.ceil((MONS ? Math.max(...MONS.map((m) => m[0] + m[2])) - MINX : innerWidth) / z) <= WPX - 8;   // nie dalej niż cały świat naraz
+  function setZoom(z) {
+    z = ZOOMS.includes(z) ? z : 3;
+    while (!zoomFits(z) && z < 8) z = ZOOMS[ZOOMS.indexOf(z) + 1];
+    if (z !== SCALE) {
+      const cx = camX + FX();
+      SCALE = z; resize();
+      camX = wrapX(cx - FX());   // ten sam punkt świata pośrodku, wysokość wraca do powierzchni
+      camYOff = camYWant = 0; baseSm = null;
+    }
+    if (window.terra && window.terra.zoomSaved) window.terra.zoomSaved(SCALE);
+  }
+  const zoomStep = (d) => { const z = ZOOMS[clamp(ZOOMS.indexOf(SCALE) + d, 0, ZOOMS.length - 1)]; if (zoomFits(z)) setZoom(z); };
+  if (window.terra && window.terra.onZoom) window.terra.onZoom((m) => { if (m.set) setZoom(m.set); else zoomStep(m.step); });
   function autoCamera(dt) {
     const now = performance.now() / 1000;
     if (now < manualUntil) return;
@@ -2121,6 +2139,8 @@
     document.getElementById('hud').innerHTML = `Terrarium · <span>${SEASONS[season]}</span>, rok ${Math.floor(wd / YEAR_DAYS) + 1} · <span>${eraName()}</span> · wiatr ${Math.round(weather.wind * 100)}%${precipAt(camX + VW / 2) > 0.1 ? (snowsAt(camX + VW / 2) ? ' · śnieg' : ' · deszcz') : ''} · zapasy: drewno ${sum('wood')}, jedzenie ${sum('food')}, kamień ${sum('stone')}, ruda ${sum('ore')}, metal ${sum('metal')}${sum('coal') ? ', węgiel ' + sum('coal') : ''}${sum('gold') ? ', złoto ' + sum('gold') : ''}${sum('crystal') ? ', kryształy ' + sum('crystal') : ''}${powerOn() ? ' · <span>prąd</span>' : ''}<br>w obozie ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} · mieszkańców: <span>${people.length}</span> (starszych: ${people.filter(isElder).length}, dzieci: ${people.filter((p) => p.child).length}) · osad: <span>${camps.filter((c) => c.settled && !c.abandoned).length}</span> · chat: <span>${camps.reduce((n, c) => n + c.huts.filter((u) => u.progress >= 1 && !u.ruin).length, 0)}</span> · grobów: <span>${camps.reduce((n, c) => n + c.graves, 0)}</span> · dzień <span>${Math.floor((nowS() - (worldBorn || nowS())) / 86400) + 1}</span><br><small>strzałki, kółko lub przeciąganie: kamera · kliknij mieszkańca: karta · Spacja: obóz · P: planetka</small>`;
   }
   document.querySelectorAll('#wbtn button').forEach((b) => b.addEventListener('click', () => window.terra && window.terra.widgetAction(b.dataset.a)));
+  if (!zoomFits(SCALE)) setZoom(SCALE);
+  if (Q.has('zoomdo')) setTimeout(() => setZoom(Number(Q.get('zoomdo'))), 2500);   // test: zmiana przybliżenia w trakcie
   requestAnimationFrame(frame);
   window.__ter = { save: () => { saveWorld(); flushDb(); }, people, camps, builds, weather, spans, creek, dev, moments, moment, look: () => ({ season, yearPos, look }), setCam: (c) => { camX = wrapX(c * T - VW / 2); } };
 })();

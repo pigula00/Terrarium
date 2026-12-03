@@ -55,6 +55,7 @@ function load(win, style, prim, mons) {
   q.set('tryb', style);
   if (prim && settings.wallAll !== false && screen.getAllDisplays().length > 1) { q.set('ekran', prim.join(',')); q.set('ekrany', mons); }
   if (TEST) q.set('test', '1');
+  if (settings.zoom && !q.has('zoom')) q.set('zoom', String(settings.zoom));
   win.loadFile(path.join(ROOT, 'renderer', 'terrarium.html'), { search: q.toString() });
   if (process.argv.includes('--log')) win.webContents.on('console-message', (e) => console.log('[widok]', e.level, e.message));
 }
@@ -202,6 +203,7 @@ function updateTray() {
     { label: 'Większy widżet', enabled: viewStyle && viewStyle.startsWith('widzet'), click: () => { settings.widgetSize = Math.min(640, (settings.widgetSize || 340) + 60); setStyle(viewStyle); } },
     { label: 'Mniejszy widżet', enabled: viewStyle && viewStyle.startsWith('widzet'), click: () => { settings.widgetSize = Math.max(200, (settings.widgetSize || 340) - 60); setStyle(viewStyle); } },
     { label: 'Tapeta na wszystkich monitorach', type: 'checkbox', checked: settings.wallAll !== false, enabled: screen.getAllDisplays().length > 1, click: (i) => { settings.wallAll = i.checked; saveSettings(); if (viewStyle === 'tapeta') setStyle('tapeta'); else updateTray(); } },
+    { label: 'Przybliżenie', enabled: viewStyle === 'tapeta' || viewStyle === 'okno', submenu: [['Najdalej', 2], ['Daleko', 3], ['Bliżej', 4], ['Blisko', 5], ['Bardzo blisko', 6], ['Najbliżej', 8]].map(([label, z]) => ({ label, type: 'radio', checked: (settings.zoom || 3) === z, click: () => { if (view && !view.isDestroyed()) view.webContents.send('zoom', { set: z }); } })) },
     { label: 'Uruchamiaj razem z Windows', type: 'checkbox', checked: autostartOn(), click: (i) => setAutostart(i.checked) },
     { type: 'separator' },
     { label: 'Zakończ', click: () => app.quit() },
@@ -218,7 +220,7 @@ ipcMain.on('db', (_e, w, batch) => { try { if (db && w) db.apply(w, batch); } ca
 ipcMain.handle('db:life', (_e, w, id) => { try { return db ? db.life(w, id) : null; } catch (e) { console.error('baza:', e.message); return null; } });
 
 // ---------- kliknięcia w tapetę (krótkie kliknięcie na pustym pulpicie) ----------
-let mouseWas = false, downAt = null, panAt = null;
+let mouseWas = false, downAt = null, panAt = null, zoomAcc = 0;
 function pollMouse() {
   if (viewStyle !== 'tapeta' || !view || view.isDestroyed() || paused || !wallpaper || TEST) { mouseWas = false; return; }
   const down = wallpaper.mouseDown();
@@ -234,11 +236,18 @@ function pollMouse() {
   if (mid) {
     const p = wallpaper.cursor(), r = wallRect();
     if (!panAt) panAt = wallpaper.desktopUnder(p) ? p : false;
-    else if (panAt && (p.x !== panAt.x || p.y !== panAt.y)) { view.webContents.send('pan', { dx: (p.x - panAt.x) / r.w, dy: (p.y - panAt.y) / r.h }); panAt = p; }
-  } else panAt = null;
+    else if (panAt && (p.x !== panAt.x || p.y !== panAt.y)) {
+      if (wallpaper.mouseDown(0x10)) { // z wciśniętym Shiftem: ruch w górę przybliża, w dół oddala
+        zoomAcc += p.y - panAt.y;
+        if (Math.abs(zoomAcc) >= 80) { view.webContents.send('zoom', { step: zoomAcc < 0 ? 1 : -1 }); zoomAcc = 0; }
+      } else view.webContents.send('pan', { dx: (p.x - panAt.x) / r.w, dy: (p.y - panAt.y) / r.h });
+      panAt = p;
+    }
+  } else { panAt = null; zoomAcc = 0; }
 }
 
 // ---------- IPC ----------
+ipcMain.on('zoom:saved', (_e, z) => { if (settings.zoom !== z) { settings.zoom = z; saveSettings(); updateTray(); } });
 ipcMain.on('widget:action', (_e, a) => {
   if (a === 'full') setStyle('tapeta');
   else if (a === 'pin') setStyle('widzet');
