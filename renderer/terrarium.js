@@ -39,11 +39,11 @@
   // na tej samej wysokości (różnica położenia monitorów w ustawieniach Windows jest pomijana)
   const MONS = Q.has('ekrany') ? Q.get('ekrany').split(';').map((m) => m.split(',').map(Number)) : null;
   const MINX = MONS ? Math.min(...MONS.map((m) => m[0])) : 0;
-  const monCvs = MONS ? MONS.map((m) => { const c = document.createElement('canvas'); Object.assign(c.style, { position: 'fixed', left: m[0] + 'px', top: m[1] + 'px', width: m[2] + 'px', height: m[3] + 'px', imageRendering: 'pixelated' }); c.width = Math.ceil(m[2] / SCALE) + 1; c.height = Math.ceil(m[3] / SCALE) + 1; c.style.width = c.width * SCALE + 'px'; c.style.height = c.height * SCALE + 'px'; document.body.insertBefore(c, document.body.firstChild); const x = c.getContext('2d'); x.imageSmoothingEnabled = false; return { m, c, x }; }) : null;
+  const monCvs = MONS ? MONS.map((m) => { const c = document.createElement('canvas'); Object.assign(c.style, { position: 'fixed', left: m[0] + 'px', top: m[1] + 'px', width: m[2] + 'px', height: m[3] + 'px', imageRendering: 'pixelated' }); c.width = Math.ceil(m[2] / SCALE) + 2; c.height = Math.ceil(m[3] / SCALE) + 1; c.style.width = c.width * SCALE + 'px'; c.style.height = c.height * SCALE + 'px'; document.body.insertBefore(c, document.body.firstChild); const x = c.getContext('2d'); x.imageSmoothingEnabled = false; return { m, c, x }; }) : null;
   if (MONS) cv.style.display = 'none';
   const toLogical = (x, y) => { if (!MONS) return [x, y]; const m = MONS.find((k) => x >= k[0] && x < k[0] + k[2]) || MONS[0]; return [x - MINX, y - m[1]]; };
   function resize() {
-    VW = Math.ceil((MONS ? Math.max(...MONS.map((m) => m[0] + m[2])) - MINX : innerWidth) / SCALE) + 1; VH = Math.ceil((MONS ? Math.max(...MONS.map((m) => m[3])) : innerHeight) / SCALE) + 1;
+    VW = Math.ceil((MONS ? Math.max(...MONS.map((m) => m[0] + m[2])) - MINX : innerWidth) / SCALE) + 2; VH = Math.ceil((MONS ? Math.max(...MONS.map((m) => m[3])) : innerHeight) / SCALE) + 1;
     cv.width = VW; cv.height = VH; ctx.imageSmoothingEnabled = false;
   }
   addEventListener('resize', resize); resize();
@@ -1980,11 +1980,16 @@
   });
   // gdy nikt nie rusza kamery, płynie ona powoli w jedną stronę dookoła świata (podpis wielkiej chwili lub start rakiety na chwilę ją zatrzymują)
   const DRIFT = Number(Q.get('dryf') || 3);   // piksele świata na sekundę
-  let focusUntil = 0;
+  let focusUntil = 0, drifting = false, shiftX = 0, shiftY = 0;
+  function applyShift(extra) {   // przesunięcie gotowego obrazu: ułamek piksela + dryf od ostatniego rysowania (płynnie przy każdym odświeżeniu ekranu)
+    const tr = `translate(${(-(shiftX + extra) * SCALE).toFixed(2)}px,${(-shiftY * SCALE).toFixed(2)}px)`;
+    if (monCvs) for (const k of monCvs) k.c.style.transform = tr; else cv.style.transform = tr;
+  }
   function autoCamera(dt) {
     const now = performance.now() / 1000;
     if (now < manualUntil) return;
-    if (now > focusUntil) { camYWant = 0; camX = wrapX(camX + DRIFT * dt); return; }
+    drifting = now > focusUntil;
+    if (drifting) { camYWant = 0; camX = wrapX(camX + DRIFT * dt); return; }
     if (now > autoUntil) {
       const busy = people.filter((p) => ['chopping', 'picking', 'digging', 'building', 'migrate', 'smelting'].includes(p.state));
       const live = camps.filter((c) => c.settled && !c.abandoned);
@@ -2021,7 +2026,7 @@
   function frame(now) {
     requestAnimationFrame(frame);
     if (renderPaused) { return; }
-    if (now - lastDraw < 1000 / FPS - 2) return;
+    if (now - lastDraw < 1000 / FPS - 2) { if (IS_WALL && drifting && performance.now() / 1000 > manualUntil) applyShift(DRIFT * Math.min(0.1, (now - lastDraw) / 1000)); return; }
     lastDraw = now;
     const dt = step(now);
     const t = now / 1000;
@@ -2108,8 +2113,8 @@
     if (showPlanet && planetTimer <= 0) { drawPlanet(camX); planetTimer = 0.25; }
     const hh = Math.floor(H0), mm = Math.floor((H0 - hh) * 60);
     camX = wrapX(camX + fracX);
-    const shift = `translate(${(-fracX * SCALE).toFixed(2)}px,${(-fracY * SCALE).toFixed(2)}px)`;
-    if (monCvs) for (const k of monCvs) k.c.style.transform = shift; else { cv.style.transform = shift; cv.style.width = VW * SCALE + 'px'; cv.style.height = VH * SCALE + 'px'; }
+    shiftX = fracX; shiftY = fracY; applyShift(0);
+    if (!monCvs) { cv.style.width = VW * SCALE + 'px'; cv.style.height = VH * SCALE + 'px'; }
     if (monCvs) for (const k of monCvs) k.x.drawImage(cv, (k.m[0] - MINX) / SCALE, 0, k.c.width, k.c.height, 0, 0, k.c.width, k.c.height);   // kawałki pasa na poszczególne ekrany
     if (IS_WALL) return;   // tapeta bez napisów
     const sum = (k) => camps.reduce((n, c) => n + (c.stock[k] || 0), 0), wd = (nowS() - (worldBorn || nowS())) / 86400;
