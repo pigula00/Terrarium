@@ -716,6 +716,10 @@
       let best = c.col; for (let d = -160; d <= 160; d += 2) { const cc = wrapC(c.col + d); if (surf[cc] < surf[best]) best = cc; }
       p.state = 'wander'; p.timer = 3600; routeTo(p, best * T + rint(-6, 6), 0, false); return;
     }
+    const fu = c.funeral;
+    if (fu && nowS() < fu.until && fu.kin.includes(p.id) && p.mourned !== fu.id && c.settled) {
+      p.mourned = fu.id; p.state = 'mourn'; routeTo(p, fu.col * T + 2 + (p.id % 2 ? 1 : -1) * rint(3, 9), 0, false); return;
+    }
     if (p.child) { p.state = 'play'; routeTo(p, (c.col + rint(-8, 10)) * T, 0, false); p.timer = 20 + rnd() * 40; return; }
     if (!c.settled) { p.state = 'migrate'; routeTo(p, c.col * T + rint(-6, 6), 0, false); return; }
     const elder = isElder(p);
@@ -819,6 +823,8 @@
     else if (s === 'rodfish') { p.state = 'rodfishing'; p.timer = 300 + rnd() * 400; if (p.job) p.face = p.job.dir || 1; }
     else if (s === 'sit') { p.state = 'sitting'; p.face = Math.sign(dWrap(p.x, c.col * T)) || 1; }
     else if (s === 'stroll') { p.state = 'looking'; }
+    else if (s === 'dance') { p.state = 'dancing'; }
+    else if (s === 'mourn') { p.state = 'mourning'; p.timer = 200 + rnd() * 200; if (c.funeral) p.face = Math.sign(dWrap(p.x, c.funeral.col * T + 2)) || 1; }
     else if (s === 'herd') { if (p.job && p.job.who === p) { p.state = 'herding'; p.timer = 400 + rnd() * 400; } else p.state = 'idle'; }
     else if (s === 'sow') { p.state = 'sowing'; p.timer = 90 + rnd() * 60; }
     else if (s === 'harvest') { p.state = 'harvesting'; p.timer = 90 + rnd() * 60; }
@@ -885,6 +891,8 @@
     }
     if (p.state === 'gardening' && p.timer <= 0) { if (p.job) p.job.tender = null; p.job = null; if (rnd() < 0.5 && c.stock.food < 40 + residents(c).length * 3) { p.carry = 'food'; p.state = 'carry'; home(); } else p.state = 'idle'; }
     if (p.state === 'rodfishing' && p.timer <= 0) { if (p.job) p.job.who = null; p.job = null; if (rnd() < 0.6 && c.stock.food < 40 + residents(c).length * 3) { bump(p, 'fish'); p.carry = 'food'; p.state = 'carry'; home(); } else p.state = 'idle'; }
+    if (p.state === 'dancing' && rnd() < dt / 3) p.face = -(p.face || 1);
+    if (p.state === 'mourning' && p.timer <= 0) p.state = 'idle';
     if (p.state === 'herding') { // pasie owce: prowadzi stado po łące, wraca z mlekiem
       const pen = p.job;
       if (!pen || pen.who !== p || !builds.includes(pen)) { p.job = null; p.state = 'idle'; }
@@ -938,11 +946,11 @@
     for (const s of builds) if (s.who === p) s.who = null;
     if (c.boat && c.boat.who === p) c.boat = null;
     if (!firstDeath) { firstDeath = true; moment(`${p.sex === 'K' ? 'Zmarła' : 'Zmarł'} ${fullName(p)}, ${p.sex === 'K' ? 'pierwsza' : 'pierwszy'} z mieszkańców tego świata. Na grobie położono kamień.`, c.col - 10); }
-    if (c.graves >= GRAVE_OFFSETS.length * 2) { c.graves++; return; }   // cmentarz pełny: nowe pochówki w starych grobach
+    if (c.graves >= GRAVE_OFFSETS.length * 2) { c.graves++; funeral(c, p, wrapC(c.col + GRAVE_OFFSETS[c.graves % GRAVE_OFFSETS.length])); return; }   // cmentarz pełny: nowe pochówki w starych grobach
     for (let k = 0; k < GRAVE_OFFSETS.length * 3; k++) {
       const off = GRAVE_OFFSETS[(c.graves + k) % GRAVE_OFFSETS.length] - 12 * Math.min(1, Math.floor((c.graves + k) / GRAVE_OFFSETS.length));
       const col = wrapC(c.col + off), y = surf[col] - 1;
-      if (at(col, y) === AIR && SOLID.has(at(col, surf[col])) && !c.hutSites.includes(col) && !c.hutSites.includes(wrapC(col - 1))) { set(col, y, GRAVE); c.graves = c.graves + k + 1; return; }
+      if (at(col, y) === AIR && SOLID.has(at(col, surf[col])) && !c.hutSites.includes(col) && !c.hutSites.includes(wrapC(col - 1))) { set(col, y, GRAVE); c.graves = c.graves + k + 1; funeral(c, p, col); return; }
     }
   }
 
@@ -1000,6 +1008,7 @@
       const m = single.find((b) => b.sex === 'M' && b.partner == null && !related(a, b));
       if (m) {
         setPartners(a, m);
+        if (!c.party && !endState) { planParty(c, 'wesele', a, m); rec('event', { text: `${fullName(a)} i ${fullName(m)} wzięli ślub. Wieczorem było wesele przy ognisku.`, who: a.id, other: m.id }); }
         if (!firstPair) { firstPair = true; moment(`${a.name} i ${m.name} zostali parą. Rodzina się powiększa.`, c.col); }
       }
     }
@@ -1195,6 +1204,40 @@
   }
   let hardWinter = false;
 
+  // ---------- święta: wesela, dożynki, pogrzeby ----------
+  // zabawa trwa wieczorem (od zmierzchu do późnej nocy) w dniu, w którym ją zaplanowano
+  function planParty(c, kind, a, b) { c.party = { kind, from: nowS(), a: a ? a.id : null, b: b ? b.id : null, names: a ? [a.name, b.name] : null }; }
+  function partyOn(c) {
+    const P = c.party; if (!P) return false;
+    const sh = solar(H0), win = sh >= 18.7 && sh < 23.6, now = nowS();
+    if (win && now - P.from < 30 * 3600) {
+      if (!P.on) {
+        P.on = true;
+        const fw = !!dev.power;
+        if (P.kind === 'wesele' && !dev.wesele && P.names) { dev.wesele = now; moment(`Wesele! ${P.names[0]} i ${P.names[1]} biorą ślub. Cała osada tańczy przy ognisku do późna.`, c.col); }
+        else if (P.kind === 'dozynki' && !dev.dozynki) { dev.dozynki = now; moment('Dożynki! Plony zebrane, nad ogniskiem zawisł wieniec z kłosów, a mieszkańcy świętują do późnej nocy.', c.col); }
+        else if (fw && !dev.fajerwerki) { dev.fajerwerki = now; moment('Nad osadą rozbłysły pierwsze fajerwerki. Dzieci nie mogą oderwać od nich oczu.', c.col); }
+      }
+      return true;
+    }
+    if (P.on || now - P.from > 30 * 3600) c.party = null;   // po zabawie albo gdy się nie odbyła
+    return false;
+  }
+  function funeral(c, p, col) { // bliscy idą nad grób pożegnać zmarłą osobę
+    if (endState || !c.settled) return;
+    const kin = new Set([p.partner, p.father, p.mother]);
+    for (const q of people) if (q.father === p.id || q.mother === p.id || (p.mother != null && q.mother === p.mother)) kin.add(q.id);
+    const rest = residents(c).filter((q) => !kin.has(q.id)).sort(() => rnd() - 0.5).slice(0, 3);
+    for (const q of rest) kin.add(q.id);
+    c.funeral = { col, until: nowS() + 5 * 3600, kin: [...kin].filter((x) => x != null), name: p.name, id: p.id };
+  }
+  function release(p, c) { // zostawia bieżącą pracę
+    if (c.digBusy === p) c.digBusy = null;
+    if (c.buildJob && c.buildJob.who === p) c.buildJob.who = null;
+    for (const fl of c.fields) if (fl.worker === p) fl.worker = null;
+    for (const s of builds) { if (s.who === p) s.who = null; if (s.tender === p) s.tender = null; }
+  }
+
   let seedAcc = 0, pathAcc = 0;
   function simulate(dt) {
     if (worldOver) return;
@@ -1205,7 +1248,14 @@
       if (ageOf(p) >= p.life) { bury(p); continue; }
       const c = campOf(p);
       const storm = p.y <= surf[Math.floor(p.x / T)] * T + 2 && precipAt(c.col * T) > 0.6; // w ulewie chowają się (górnicy pod ziemią pracują dalej)
-      if ((night || evening || storm) && p.state !== 'migrate' && !(endState && endState.kind === 'powodz')) {
+      if (!storm && p.state !== 'migrate' && !p.hidden && c.settled && partyOn(c)) { // święto: tańczą przy ognisku, starsi patrzą
+        if (!['dance', 'dancing', 'sit', 'sitting'].includes(p.state)) {
+          release(p, c); p.carry = null;
+          const el = isElder(p); p.state = el ? 'sit' : 'dance';
+          routeTo(p, c.col * T + 2 + Math.round(Math.cos(p.sitAng) * (el ? 15 : 4 + (p.id % 4) * 2.5)), 0, false);
+        }
+        if (p.state === 'sitting') p.timer = 60;
+      } else if ((night || evening || storm) && p.state !== 'migrate' && !(endState && endState.kind === 'powodz')) {
         if (!['home', 'rest'].includes(p.state)) {
           if (c.digBusy === p) c.digBusy = null;
           if (c.buildJob && c.buildJob.who === p) c.buildJob.who = null;
@@ -1216,7 +1266,7 @@
         }
       } else if (p.state === 'rest' || p.state === 'home') p.state = 'idle';
       if (!move(p, dt)) {
-        if (['chop', 'gather', 'dig', 'build', 'carry', 'home', 'migrate', 'visit', 'sow', 'harvest', 'fish', 'smelt', 'craft', 'garden', 'rodfish', 'sit', 'stroll', 'herd'].includes(p.state) || ((p.state === 'wander' || p.state === 'play') && p.timer <= 0)) arrive(p);
+        if (['chop', 'gather', 'dig', 'build', 'carry', 'home', 'migrate', 'visit', 'sow', 'harvest', 'fish', 'smelt', 'craft', 'garden', 'rodfish', 'sit', 'stroll', 'herd', 'dance', 'mourn'].includes(p.state) || ((p.state === 'wander' || p.state === 'play') && p.timer <= 0)) arrive(p);
         else if (p.state === 'idle') pickJob(p);
         workTick(p, dt);
       }
@@ -1264,6 +1314,9 @@
       if (c.settled && (night || evening)) { c.fireAcc += dt; if (c.fireAcc >= FIRE_WOOD_S / (season === 3 ? 2 : 1)) { c.fireAcc = 0; if (c.stock.wood > 0) c.stock.wood--; } }
       // zboże rośnie latem najszybciej, zimą wcale; deszcz pomaga
       for (const fl of c.fields) if (fl.planted && (fl.g || 0) < 1) fl.g = Math.min(1, (fl.g || 0) + dt / CROP_GROW_S * [1, 1.3, 0.8, 0][season] * (1 + precipAt(fl.col * T)));
+      const yearNo = Math.floor((now - worldBorn) / 86400 / YEAR_DAYS);
+      if (c.settled && !c.abandoned && season === 2 && yearPos > 0.56 && c.fields.length >= 2 && !c.party && c.harvestYear !== yearNo && !endState) { c.harvestYear = yearNo; planParty(c, 'dozynki'); rec('event', { text: 'W osadzie świętowano dożynki.' }); }
+      if (c.funeral && now > c.funeral.until) c.funeral = null;
       if (look.snow > 0.6 && !c.snowman && c.settled && list.some((p) => p.child) && rnd() < dt / 7200) c.snowman = { col: wrapC(c.col + 12) };
       if (c.snowman && look.snow < 0.3) c.snowman = null;
       c.fireLit = c.settled && !c.abandoned && (c.stock.wood > 0 || !(night || evening));
@@ -1803,6 +1856,54 @@
       }
     }
   }
+  function drawFeast(c, camX, camY, t) {
+    const R = (col, x0, y0, w, h) => { ctx.fillStyle = col; ctx.fillRect(x0, y0, w, h); };
+    if (c.funeral && nowS() < c.funeral.until) { // znicz i kwiaty na świeżym grobie
+      const x = Math.round(sxOf(c.funeral.col * T + 2, camX)), y = groundY(c.funeral.col) - camY;
+      if (x > -10 && x < VW + 10) { R('#c03a3a', x + 3, y - 2, 1, 2); R(Math.sin(t * 9) > 0 ? '#ffd060' : '#ff9a30', x + 3, y - 3, 1, 1); R('#e8e070', x - 3, y - 1, 1, 1); R('#f4f4f4', x - 2, y - 1, 1, 1); }
+    }
+    const P = c.party; if (!P) return;
+    const x0 = Math.round(sxOf((c.col - 13) * T + 2, camX)), x1 = Math.round(sxOf((c.col + 15) * T + 2, camX));
+    if (x1 < -10 || x0 > VW + 10 || x1 < x0) return;
+    const ya = groundY(c.col - 13) - camY, yb = groundY(c.col + 15) - camY, top = Math.min(ya, yb) - 16;
+    R('#5a3a1e', x0, top, 1, ya - top); R('#5a3a1e', x1, top, 1, yb - top);
+    const cols = P.kind === 'wesele' ? ['#f4f4f8', '#e04a6a'] : ['#e8c030', '#c03a2a', '#3a8a3a'];
+    for (let x = x0 + 1; x < x1; x++) { // girlanda z chorągiewkami
+      const u = (x - x0) / (x1 - x0), sag = Math.round(Math.sin(u * Math.PI) * 5), y = top + sag;
+      R('#3a2a1e', x, y, 1, 1);
+      const k = x - x0; if (k % 4 === 2) { R(cols[(k >> 2) % cols.length], x - 1, y + 1, 3, 1); R(cols[(k >> 2) % cols.length], x, y + 2, 1, 1); }
+    }
+    if (P.kind === 'dozynki') { // wieniec dożynkowy
+      const x = Math.round(sxOf((c.col + 7) * T + 2, camX)), y = groundY(c.col + 7) - camY;
+      R('#5a3a1e', x, y - 12, 1, 12); R('#d8b040', x - 2, y - 14, 5, 1); R('#d8b040', x - 3, y - 13, 1, 3); R('#d8b040', x + 3, y - 13, 1, 3); R('#e8c860', x - 2, y - 11, 5, 1); R('#c03a2a', x, y - 15, 1, 1);
+    }
+    if (P.on) { // muzyka
+      const fx = Math.round(sxOf(c.col * T + 2, camX)), fy = groundY(c.col) - camY - 16;
+      for (let i = 0; i < 2; i++) { const ph = (t * 0.6 + i * 0.5) % 1, nx = fx - 6 + i * 11 + Math.round(Math.sin(ph * 6) * 2), ny = Math.round(fy - ph * 12); ctx.fillStyle = `rgba(255,240,200,${(1 - ph).toFixed(2)})`; ctx.fillRect(nx, ny, 2, 1); ctx.fillRect(nx + 1, ny - 3, 1, 3); }
+    }
+  }
+  function drawGlow(camX, camY, t) { // rzeczy, które świecą w ciemności: fajerwerki
+    if (!dev.power) return;
+    for (const c of camps) {
+      if (!c.party || !c.party.on) continue;
+      const base = sxOf(c.col * T + 2, camX), gy = groundY(c.col) - camY;
+      if (base < -80 || base > VW + 80) continue;
+      ctx.globalCompositeOperation = 'lighter';
+      for (let k = 0; k < 3; k++) {
+        const per = 2.4 + k * 0.5, u0 = t / per + k * 0.31, cyc = Math.floor(u0), ph = u0 - cyc;
+        const bx = base + (hash(cyc, k + c.id * 7) - 0.5) * 70, by = gy - 55 - hash(k, cyc) * 35;
+        const col = [[255, 90, 90], [255, 220, 90], [120, 200, 255], [190, 120, 255], [120, 255, 150]][(cyc + k) % 5];
+        if (ph < 0.3) { const q = ph / 0.3; ctx.fillStyle = 'rgba(255,220,160,0.8)'; ctx.fillRect(Math.round(bx), Math.round(gy - 6 - (gy - 6 - by) * q), 1, 2); }
+        else {
+          const q = (ph - 0.3) / 0.7, r = 3 + q * 13, a = (1 - q) * 0.9;
+          ctx.fillStyle = `rgba(${col[0]},${col[1]},${col[2]},${a.toFixed(2)})`;
+          for (let i = 0; i < 12; i++) { const an = i / 12 * Math.PI * 2; ctx.fillRect(Math.round(bx + Math.cos(an) * r), Math.round(by + Math.sin(an) * r + q * q * 6), 1, 1); }
+          if (q < 0.25) { ctx.fillStyle = `rgba(255,255,230,${(0.6 * (1 - q * 4)).toFixed(2)})`; ctx.fillRect(Math.round(bx) - 1, Math.round(by) - 1, 3, 3); }
+        }
+      }
+      ctx.globalCompositeOperation = 'source-over';
+    }
+  }
   function drawAnimals(camX, camY, t) {
     const h = solar(H0), night = h >= 21 || h < 5.5, snow = look.snow > 0.5;
     for (const a of animals) {
@@ -2036,7 +2137,7 @@
   }
   function drawPerson(p, camX, camY, t) {
     if (p.hidden) return;
-    const x = Math.round(sxOf(p.x, camX)), y = Math.round(p.y - camY);
+    const x = Math.round(sxOf(p.x, camX)), y = Math.round(p.y - camY) - (p.state === 'dancing' && !p.route.length && Math.floor(t * 3 + p.id * 1.3) % 2 ? 1 : 0);
     if (x < -10 || x > VW + 10) return;
     if (p.riding && p.route.length) { // wagonik metra z pasażerem
       ctx.fillStyle = p.skin; ctx.fillRect(x, y - 7, 2, 2); ctx.fillStyle = p.hair; ctx.fillRect(x, y - 7, 2, 1);
@@ -2086,6 +2187,12 @@
     }
     if (p.state === 'herding' || p.state === 'herd') { ctx.fillStyle = '#7a5a3a'; ctx.fillRect(x + p.face * 2, y - H - 1, 1, H + 1); ctx.fillRect(x + p.face * 3, y - H - 1, 1, 1); }   // kij pasterski
     ctx.fillStyle = p.skin; ctx.fillRect(x + p.face * 2, y - H + 3 - (swing ? 1 : 0), 1, 1);
+    if (p.state === 'dancing' && !walking) { const up = Math.floor(t * 3 + p.id) % 2; ctx.fillRect(x + p.face * 2, y - H + 1 - up, 1, 1); ctx.fillRect(x - p.face * 2, y - H + 1 + up, 1, 1); }
+    const pc = campOf(p).party;
+    if (pc && pc.kind === 'wesele' && (p.id === pc.a || p.id === pc.b)) { // para młoda
+      if (p.id === pc.a) { ctx.fillStyle = '#f4f4f8'; ctx.fillRect(x - 1, y - H - 1, 3, 1); ctx.fillRect(x - p.face * 2, y - H, 1, 5); ctx.fillStyle = '#e04a6a'; ctx.fillRect(x + p.face, y - H + 4, 1, 1); }
+      else { ctx.fillStyle = '#1a1a22'; ctx.fillRect(x - 1, y - H + 2, 3, 3); ctx.fillStyle = '#f4f4f8'; ctx.fillRect(x, y - H + 2, 1, 1); }
+    }
     if (p.state === 'chopping' || p.state === 'digging' || p.state === 'building' || p.state === 'crafting') { ctx.fillStyle = '#9a9aa2'; ctx.fillRect(x + p.face * (swing ? 3 : 2), y - H + (swing ? 0 : 2), 1, 2); }
     if (p.carry === 'wood') { ctx.fillStyle = '#8a5a32'; ctx.fillRect(x - 2, y - H - 1, 5, 1); }
     if (p.carry === 'food') { ctx.fillStyle = '#c43a52'; ctx.fillRect(x, y - H - 1, 2, 1); }
@@ -2236,6 +2343,10 @@
     c.totem = { col: wrapC(c.col + TOTEM_OFFSET), progress: 1 };
     const rc = freeSite(c, 3, 30, 160); if (rc != null) { clearTrees(rc, 3); mk('rocket', rc, Q.get('demo') === 'rakieta' ? { launchAt: nowS() - 100, launched: nowS() - Number(Q.get('lot') || 60) } : {}); }
   }
+  if (Q.has('swieto')) { // test: święto w pierwszej osadzie (wesele | dozynki | pogrzeb)
+    const c = camps[0], k = Q.get('swieto') || 'dozynki', ad = people.filter((p) => !p.child);
+    if (k === 'pogrzeb') funeral(c, ad[0], wrapC(c.col - 10)); else planParty(c, k, ad.find((p) => p.sex === 'K'), ad.find((p) => p.sex === 'M'));
+  }
   // nadrabianie czasu świata (po zamknięciu aplikacji albo uśpieniu komputera), krok 2 s
   const MAX_CATCH_S = 12 * 86400;
   function catchUp(awayS) {
@@ -2298,7 +2409,7 @@
   // ---------- karta mieszkańca (kliknięcie w postać) ----------
   const cardEl = document.getElementById('card');
   let sel = null, selDead = null, cardOpen = false, cardMore = false, cardUntil = 0, lifeData = null;
-  const STATE_TXT = { chopping: 'rąbie drzewo', chop: 'idzie po drewno', digging: 'kopie', dig: 'schodzi do kopalni', building: 'buduje', build: 'idzie na budowę', picking: 'zbiera jagody', gather: 'idzie po jagody', sowing: 'sieje zboże', sow: 'idzie w pole', harvesting: 'zbiera plony', harvest: 'idzie na żniwa', fishing: 'łowi ryby', fish: 'idzie do łodzi', smelting: 'wytapia metal', smelt: 'idzie do kuźni', rest: 'odpoczywa przy ognisku', home: 'wraca do domu', play: 'bawi się', migrate: 'wędruje', visit: 'idzie w odwiedziny', visiting: 'jest w odwiedzinach', carry: 'niesie zapasy do osady', wander: 'spaceruje', idle: 'zastanawia się, co robić', craft: 'idzie coś zbudować', crafting: 'buduje', garden: 'idzie do ogródka', gardening: 'pracuje w ogródku', rodfish: 'idzie na pomost', rodfishing: 'łowi ryby z pomostu', sit: 'idzie posiedzieć przy ognisku', sitting: 'siedzi i rozmawia', stroll: 'idzie na spacer', looking: 'podziwia okolicę', herd: 'idzie do zagrody', herding: 'pasie owce' };
+  const STATE_TXT = { chopping: 'rąbie drzewo', chop: 'idzie po drewno', digging: 'kopie', dig: 'schodzi do kopalni', building: 'buduje', build: 'idzie na budowę', picking: 'zbiera jagody', gather: 'idzie po jagody', sowing: 'sieje zboże', sow: 'idzie w pole', harvesting: 'zbiera plony', harvest: 'idzie na żniwa', fishing: 'łowi ryby', fish: 'idzie do łodzi', smelting: 'wytapia metal', smelt: 'idzie do kuźni', rest: 'odpoczywa przy ognisku', home: 'wraca do domu', play: 'bawi się', migrate: 'wędruje', visit: 'idzie w odwiedziny', visiting: 'jest w odwiedzinach', carry: 'niesie zapasy do osady', wander: 'spaceruje', idle: 'zastanawia się, co robić', craft: 'idzie coś zbudować', crafting: 'buduje', garden: 'idzie do ogródka', gardening: 'pracuje w ogródku', rodfish: 'idzie na pomost', rodfishing: 'łowi ryby z pomostu', sit: 'idzie posiedzieć przy ognisku', sitting: 'siedzi i rozmawia', stroll: 'idzie na spacer', looking: 'podziwia okolicę', herd: 'idzie do zagrody', herding: 'pasie owce', dance: 'idzie na zabawę', dancing: 'tańczy przy ognisku', mourn: 'idzie na pogrzeb', mourning: 'żegna bliską osobę nad grobem' };
   const CARRY_TXT = { wood: 'drewno', food: 'jedzenie', stone: 'kamień', ore: 'rudę', metal: 'metal' };
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
   const dayOf = (t) => Math.floor((t - (worldBorn || 0)) / 86400) + 1;
@@ -2538,7 +2649,7 @@
     drawSkyThings(camX, camY, t);
     drawBirds(camX, camY, t);
     for (const s of builds) drawBuild(s, camX, camY, t, campNight, dt);
-    for (const c of camps) { drawFields(c, camX, camY, t); drawStock(c, camX, camY); for (const u of c.huts) drawHut(u, camX, camY, campNight, t); drawTotem(c, camX, camY); drawSnowman(c, camX, camY); if (c.fireLit) drawFire(c, camX, camY, t, campNight); drawBoat(c, camX, camY, t); }
+    for (const c of camps) { drawFields(c, camX, camY, t); drawStock(c, camX, camY); for (const u of c.huts) drawHut(u, camX, camY, campNight, t); drawTotem(c, camX, camY); drawSnowman(c, camX, camY); drawFeast(c, camX, camY, t); if (c.fireLit) drawFire(c, camX, camY, t, campNight); drawBoat(c, camX, camY, t); }
     drawAnimals(camX, camY, t);
     for (const p of people) drawPerson(p, camX, camY, t);
     if (sel && !selDead && !sel.hidden) { // znacznik nad wybraną osobą
@@ -2577,6 +2688,7 @@
       ctx.fillStyle = g; ctx.fillRect(lx - 22, ly - 22, 44, 44);
       ctx.globalCompositeOperation = 'source-over';
     }
+    drawGlow(camX, camY, t);
     drawWeather(camX, camY, dt);
     planetTimer -= dt;
     if (showPlanet && planetTimer <= 0) { drawPlanet(camX); planetTimer = 0.25; }
