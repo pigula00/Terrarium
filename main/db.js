@@ -75,4 +75,15 @@ function life(w, id) {
   };
 }
 
-module.exports = { open, world, apply, life };
+// kronika: lista światów i pełne dane jednego świata (ludzie, zdarzenia)
+function worlds() {
+  return db.prepare('SELECT w.*, (SELECT COUNT(*) FROM people p WHERE p.world = w.id) AS people, (SELECT MAX(t) FROM events e WHERE e.world = w.id) AS last FROM worlds w ORDER BY w.id DESC').all();
+}
+function worldData(w) {
+  return {
+    people: db.prepare('SELECT id, name, surname, maiden, sex, born, died, cause, father, mother, partner, prof, camp, trait, gen, origin, life, stat FROM people WHERE world = ? ORDER BY born').all(w),
+    events: db.prepare('SELECT t, kind, who, other, text FROM events WHERE world = ? ORDER BY t').all(w),
+  };
+}
+
+module.exports = { open, world, apply, life, worlds, worldData };

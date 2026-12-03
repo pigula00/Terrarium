@@ -204,6 +204,7 @@ function updateTray() {
     { label: 'Mniejszy widżet', enabled: viewStyle && viewStyle.startsWith('widzet'), click: () => { settings.widgetSize = Math.max(200, (settings.widgetSize || 340) - 60); setStyle(viewStyle); } },
     { label: 'Tapeta na wszystkich monitorach', type: 'checkbox', checked: settings.wallAll !== false, enabled: screen.getAllDisplays().length > 1, click: (i) => { settings.wallAll = i.checked; saveSettings(); if (viewStyle === 'tapeta') setStyle('tapeta'); else updateTray(); } },
     { label: 'Przybliżenie', enabled: viewStyle === 'tapeta' || viewStyle === 'okno', submenu: [['Najdalej', 2], ['Daleko', 3], ['Bliżej', 4], ['Blisko', 5], ['Bardzo blisko', 6], ['Najbliżej', 8]].map(([label, z]) => ({ label, type: 'radio', checked: (settings.zoom || 3) === z, click: () => { if (view && !view.isDestroyed()) view.webContents.send('zoom', { set: z }); } })) },
+    { label: 'Kronika świata…', click: () => openKronika() },
     { label: 'Uruchamiaj razem z Windows', type: 'checkbox', checked: autostartOn(), click: (i) => setAutostart(i.checked) },
     { type: 'separator' },
     { label: 'Zakończ', click: () => app.quit() },
@@ -217,6 +218,20 @@ function openDb() {
 }
 ipcMain.handle('db:world', (_e, seed, ending) => (db ? db.world(seed, ending) : null));
 ipcMain.on('db', (_e, w, batch) => { try { if (db && w) db.apply(w, batch); } catch (e) { console.error('baza:', e.message); } });
+ipcMain.handle('kronika:worlds', () => { try { return db ? db.worlds() : []; } catch (e) { console.error('baza:', e.message); return []; } });
+ipcMain.handle('kronika:world', (_e, w) => { try { return db ? db.worldData(w) : null; } catch (e) { console.error('baza:', e.message); return null; } });
+// okno kroniki: dawne i obecny świat, drzewa rodzin, życiorysy
+let kronikaWin = null;
+function openKronika() {
+  if (kronikaWin && !kronikaWin.isDestroyed()) { kronikaWin.show(); kronikaWin.focus(); return kronikaWin; }
+  kronikaWin = new BrowserWindow({ width: 1180, height: 760, minWidth: 820, minHeight: 500, title: 'Kronika Terrarium', backgroundColor: '#14151c', autoHideMenuBar: true, show: false,
+    webPreferences: { preload: path.join(__dirname, 'kronika-preload.js'), contextIsolation: true, nodeIntegration: false } });
+  kronikaWin.setMenuBarVisibility(false);
+  kronikaWin.loadFile(path.join(__dirname, '..', 'renderer', 'kronika.html'), process.argv.includes('--kronika') ? { hash: 'test' } : undefined);
+  kronikaWin.once('ready-to-show', () => (argVal('zrzut') ? kronikaWin.showInactive() : kronikaWin.show()));
+  kronikaWin.on('closed', () => { kronikaWin = null; });
+  return kronikaWin;
+}
 ipcMain.handle('db:life', (_e, w, id) => { try { return db ? db.life(w, id) : null; } catch (e) { console.error('baza:', e.message); return null; } });
 
 // ---------- kliknięcia w tapetę (krótkie kliknięcie na pustym pulpicie) ----------
@@ -269,11 +284,12 @@ app.whenReady().then(() => {
   powerMonitor.on('unlock-screen', () => { screenLocked = false; updatePause(); });
   screen.on('display-metrics-changed', () => { if (viewStyle === 'tapeta' || viewStyle === 'widzet') setTimeout(() => setStyle(viewStyle), 800); });
 
+  if (process.argv.includes('--kronika')) setTimeout(openKronika, 1500);
   const shot = argVal('zrzut');
   if (shot) setTimeout(async () => {
     try {
       await view.webContents.executeJavaScript('window.__ter && window.__ter.save()').catch(() => {});
-      const img = await view.webContents.capturePage();
+      const img = await (kronikaWin && !kronikaWin.isDestroyed() ? kronikaWin : view).webContents.capturePage();
       fs.writeFileSync(shot, img.toPNG());
       console.log('ZRZUT', shot);
     } catch (e) { console.error('zrzut', e); }
