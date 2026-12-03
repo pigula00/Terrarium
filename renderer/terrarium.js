@@ -41,13 +41,22 @@
   // na tej samej wysokości (różnica położenia monitorów w ustawieniach Windows jest pomijana)
   const MONS = Q.has('ekrany') ? Q.get('ekrany').split(';').map((m) => m.split(',').map(Number)) : null;
   const MINX = MONS ? Math.min(...MONS.map((m) => m[0])) : 0;
-  const monCvs = MONS ? MONS.map((m) => { const c = document.createElement('canvas'); Object.assign(c.style, { position: 'fixed', left: m[0] + 'px', top: m[1] + 'px', width: m[2] + 'px', height: m[3] + 'px', imageRendering: 'pixelated' }); document.body.insertBefore(c, document.body.firstChild); const x = c.getContext('2d'); x.imageSmoothingEnabled = false; return { m, c, x }; }) : null;
+  const monCvs = MONS ? MONS.map((m) => {
+    const w = document.createElement('div'); Object.assign(w.style, { position: 'fixed', left: m[0] + 'px', top: m[1] + 'px', width: m[2] + 'px', height: m[3] + 'px', overflow: 'hidden' });
+    const c = document.createElement('canvas'); Object.assign(c.style, { position: 'absolute', top: '0', imageRendering: 'pixelated' });
+    w.appendChild(c); document.body.insertBefore(w, document.body.firstChild);
+    const x = c.getContext('2d'); x.imageSmoothingEnabled = false; return { m, c, x, w, sx: 0 };
+  }) : null;
   if (MONS) cv.style.display = 'none';
   const toLogical = (x, y) => { if (!MONS) return [x, y]; const m = MONS.find((k) => x >= k[0] && x < k[0] + k[2]) || MONS[0]; return [x - MINX, y - m[1]]; };
   function resize() {
     VW = Math.ceil((MONS ? Math.max(...MONS.map((m) => m[0] + m[2])) - MINX : innerWidth) / SCALE) + 2; VH = Math.ceil((MONS ? Math.max(...MONS.map((m) => m[3])) : innerHeight) / SCALE) + 1;
     cv.width = VW; cv.height = VH; ctx.imageSmoothingEnabled = false;
-    if (monCvs) for (const k of monCvs) { const c = k.c; c.width = Math.ceil(k.m[2] / SCALE) + 2; c.height = Math.ceil(k.m[3] / SCALE) + 1; c.style.width = c.width * SCALE + 'px'; c.style.height = c.height * SCALE + 'px'; k.x.imageSmoothingEnabled = false; }
+    if (monCvs) for (const k of monCvs) { // kawałek pasa od pełnego piksela, reszta wyrównana położeniem w ramce
+      const c = k.c, ox = k.m[0] - MINX; k.sx = Math.floor(ox / SCALE);
+      c.width = Math.ceil(k.m[2] / SCALE) + 3; c.height = Math.ceil(k.m[3] / SCALE) + 1; c.style.width = c.width * SCALE + 'px'; c.style.height = c.height * SCALE + 'px'; c.style.left = (k.sx * SCALE - ox) + 'px';
+      k.x.imageSmoothingEnabled = false;
+    }
   }
   addEventListener('resize', resize); resize();
   // tapeta na kilku monitorach: kamera, podpisy i karta trzymają się głównego ekranu (ekran=x,y,szer,wys w pikselach okna)
@@ -1985,23 +1994,36 @@
   const DRIFT = Number(Q.get('dryf') || 3);   // piksele świata na sekundę
   let focusUntil = 0, drifting = false, shiftX = 0, shiftY = 0;
   function applyShift(extra) {   // przesunięcie gotowego obrazu: ułamek piksela + dryf od ostatniego rysowania (płynnie przy każdym odświeżeniu ekranu)
-    const tr = `translate(${(-(shiftX + extra) * SCALE).toFixed(2)}px,${(-shiftY * SCALE).toFixed(2)}px)`;
-    if (monCvs) for (const k of monCvs) k.c.style.transform = tr; else cv.style.transform = tr;
+    let z = 1;
+    if (zoomAnim) { const p = clamp((performance.now() - zoomAnim.t0) / ZOOM_MS, 0, 1), e = p * p * (3 - 2 * p); z = zoomAnim.a + (zoomAnim.b - zoomAnim.a) * e; }
+    const tr = `translate(${(-(shiftX + extra) * SCALE).toFixed(2)}px,${(-shiftY * SCALE).toFixed(2)}px) scale(${z.toFixed(4)})`;
+    const fx = FX() * SCALE, fy = FY(0.5) * SCALE;   // środek głównego ekranu zostaje w miejscu
+    if (monCvs) for (const k of monCvs) { k.c.style.transformOrigin = `${(fx - k.sx * SCALE).toFixed(1)}px ${fy.toFixed(1)}px`; k.c.style.transform = tr; }
+    else { cv.style.transformOrigin = `${fx.toFixed(1)}px ${fy.toFixed(1)}px`; cv.style.transform = tr; }
   }
   // przybliżanie: większe lub mniejsze piksele, środek głównego ekranu zostaje w tym samym miejscu świata
   const zoomFits = (z) => Math.ceil((MONS ? Math.max(...MONS.map((m) => m[0] + m[2])) - MINX : innerWidth) / z) <= WPX - 8;   // nie dalej niż cały świat naraz
-  function setZoom(z) {
+  const ZOOM_MS = 700;
+  let zoomAnim = null;   // { a, b: skala obrazu od-do, t0, then: skala do ustawienia po animacji }
+  function zoomNow(z) { // natychmiastowa zmiana skali: ten sam punkt świata pośrodku głównego ekranu
+    const cx = camX + FX(), wy = camY + FY(0.5), sT = (baseSm != null ? baseSm : camY - camYOff) + FY(0.56);
+    SCALE = z; resize();
+    camX = wrapX(cx - FX()); baseSm = sT - FY(0.56); camYOff = camYWant = wy - FY(0.5) - baseSm;
+  }
+  function setZoom(z, smooth = true) {
     z = ZOOMS.includes(z) ? z : 3;
     while (!zoomFits(z) && z < 8) z = ZOOMS[ZOOMS.indexOf(z) + 1];
+    if (zoomAnim && zoomAnim.then) zoomNow(zoomAnim.then);
+    zoomAnim = null;
     if (z !== SCALE) {
-      const cx = camX + FX();
-      SCALE = z; resize();
-      camX = wrapX(cx - FX());   // ten sam punkt świata pośrodku, wysokość wraca do powierzchni
-      camYOff = camYWant = 0; baseSm = null;
+      if (!smooth) zoomNow(z);
+      else if (z > SCALE) zoomAnim = { a: 1, b: z / SCALE, t0: performance.now(), then: z };   // bliżej: gotowy obraz rośnie, na końcu rysuje się w nowej skali
+      else { const r = SCALE / z; zoomNow(z); zoomAnim = { a: r, b: 1, t0: performance.now() }; }   // dalej: od razu więcej świata, obraz płynnie maleje
     }
-    if (window.terra && window.terra.zoomSaved) window.terra.zoomSaved(SCALE);
+    applyShift(0);
+    if (window.terra && window.terra.zoomSaved) window.terra.zoomSaved(z);
   }
-  const zoomStep = (d) => { const z = ZOOMS[clamp(ZOOMS.indexOf(SCALE) + d, 0, ZOOMS.length - 1)]; if (zoomFits(z)) setZoom(z); };
+  const zoomStep = (d) => { const cur = (zoomAnim && zoomAnim.then) || SCALE, z = ZOOMS[clamp(ZOOMS.indexOf(cur) + d, 0, ZOOMS.length - 1)]; if (z !== cur && zoomFits(z)) setZoom(z); };
   if (window.terra && window.terra.onZoom) window.terra.onZoom((m) => { if (m.set) setZoom(m.set); else zoomStep(m.step); });
   function autoCamera(dt) {
     const now = performance.now() / 1000;
@@ -2044,7 +2066,12 @@
   function frame(now) {
     requestAnimationFrame(frame);
     if (renderPaused) { return; }
-    if (now - lastDraw < 1000 / FPS - 2) { if (IS_WALL && drifting && performance.now() / 1000 > manualUntil) applyShift(DRIFT * Math.min(0.1, (now - lastDraw) / 1000)); return; }
+    if (now - lastDraw < 1000 / FPS - 2) {
+      const extra = IS_WALL && drifting && performance.now() / 1000 > manualUntil ? DRIFT * Math.min(0.1, (now - lastDraw) / 1000) : 0;
+      if (extra || zoomAnim) applyShift(extra);
+      return;
+    }
+    if (zoomAnim && performance.now() - zoomAnim.t0 >= ZOOM_MS) { const z = zoomAnim.then; zoomAnim = null; if (z) zoomNow(z); }
     lastDraw = now;
     const dt = step(now);
     const t = now / 1000;
@@ -2133,14 +2160,14 @@
     camX = wrapX(camX + fracX);
     shiftX = fracX; shiftY = fracY; applyShift(0);
     if (!monCvs) { cv.style.width = VW * SCALE + 'px'; cv.style.height = VH * SCALE + 'px'; }
-    if (monCvs) for (const k of monCvs) k.x.drawImage(cv, (k.m[0] - MINX) / SCALE, 0, k.c.width, k.c.height, 0, 0, k.c.width, k.c.height);   // kawałki pasa na poszczególne ekrany
+    if (monCvs) for (const k of monCvs) k.x.drawImage(cv, k.sx, 0, k.c.width, k.c.height, 0, 0, k.c.width, k.c.height);   // kawałki pasa na poszczególne ekrany
     if (IS_WALL) return;   // tapeta bez napisów
     const sum = (k) => camps.reduce((n, c) => n + (c.stock[k] || 0), 0), wd = (nowS() - (worldBorn || nowS())) / 86400;
     document.getElementById('hud').innerHTML = `Terrarium · <span>${SEASONS[season]}</span>, rok ${Math.floor(wd / YEAR_DAYS) + 1} · <span>${eraName()}</span> · wiatr ${Math.round(weather.wind * 100)}%${precipAt(camX + VW / 2) > 0.1 ? (snowsAt(camX + VW / 2) ? ' · śnieg' : ' · deszcz') : ''} · zapasy: drewno ${sum('wood')}, jedzenie ${sum('food')}, kamień ${sum('stone')}, ruda ${sum('ore')}, metal ${sum('metal')}${sum('coal') ? ', węgiel ' + sum('coal') : ''}${sum('gold') ? ', złoto ' + sum('gold') : ''}${sum('crystal') ? ', kryształy ' + sum('crystal') : ''}${powerOn() ? ' · <span>prąd</span>' : ''}<br>w obozie ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} · mieszkańców: <span>${people.length}</span> (starszych: ${people.filter(isElder).length}, dzieci: ${people.filter((p) => p.child).length}) · osad: <span>${camps.filter((c) => c.settled && !c.abandoned).length}</span> · chat: <span>${camps.reduce((n, c) => n + c.huts.filter((u) => u.progress >= 1 && !u.ruin).length, 0)}</span> · grobów: <span>${camps.reduce((n, c) => n + c.graves, 0)}</span> · dzień <span>${Math.floor((nowS() - (worldBorn || nowS())) / 86400) + 1}</span><br><small>strzałki, kółko lub przeciąganie: kamera · kliknij mieszkańca: karta · Spacja: obóz · P: planetka</small>`;
   }
   document.querySelectorAll('#wbtn button').forEach((b) => b.addEventListener('click', () => window.terra && window.terra.widgetAction(b.dataset.a)));
-  if (!zoomFits(SCALE)) setZoom(SCALE);
-  if (Q.has('zoomdo')) setTimeout(() => setZoom(Number(Q.get('zoomdo'))), 2500);   // test: zmiana przybliżenia w trakcie
+  if (!zoomFits(SCALE)) setZoom(SCALE, false);
+  if (Q.has('zoomdo')) setTimeout(() => setZoom(Number(Q.get('zoomdo')), !Q.has('ostro')), 2500);   // test: zmiana przybliżenia w trakcie
   requestAnimationFrame(frame);
   window.__ter = { save: () => { saveWorld(); flushDb(); }, people, camps, builds, weather, spans, creek, dev, moments, moment, look: () => ({ season, yearPos, look }), setCam: (c) => { camX = wrapX(c * T - VW / 2); } };
 })();

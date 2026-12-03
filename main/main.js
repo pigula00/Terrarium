@@ -159,7 +159,7 @@ function watchdog() {
   updatePause();
   applyWidgetShape();
   // restart Eksploratora odpina tapetę: tworzymy widok od nowa
-  if ((viewStyle === 'tapeta' || viewStyle === 'widzet') && view && !view.isDestroyed() && view.isVisible() && wallpaper && !wallpaper.stillAttached(view)) setStyle(viewStyle);
+  if (!TEST && (viewStyle === 'tapeta' || viewStyle === 'widzet') && view && !view.isDestroyed() && view.isVisible() && wallpaper && !wallpaper.stillAttached(view)) setStyle(viewStyle);
 }
 
 // ---------- zasobnik ----------
